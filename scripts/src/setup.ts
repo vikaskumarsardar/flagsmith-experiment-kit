@@ -8,10 +8,9 @@ import { createInterface } from 'node:readline/promises';
 import { experiment as cfg } from '../../experiment.config.js';
 import { Api } from './lib/api.js';
 import { apiUrl, env } from './lib/env.js';
+import * as c from './lib/term.js';
 
 type Step = { say: string; run: () => Promise<void> };
-
-const c = { dim: (s: string) => `\x1b[2m${s}\x1b[0m`, bold: (s: string) => `\x1b[1m${s}\x1b[0m`, green: (s: string) => `\x1b[32m${s}\x1b[0m`, yellow: (s: string) => `\x1b[33m${s}\x1b[0m`, red: (s: string) => `\x1b[31m${s}\x1b[0m` };
 
 function validateConfig() {
   const errors: string[] = [];
