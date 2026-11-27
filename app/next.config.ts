@@ -8,8 +8,17 @@ const root = path.resolve(__dirname, '..');
 loadEnvConfig(root, process.env.NODE_ENV !== 'production', undefined, true);
 
 const nextConfig: NextConfig = {
-  // Lets the app import ../experiment.config.ts and ../shared/*.
-  turbopack: { root },
+  turbopack: {
+    // Lets the app import ../experiment.config.ts and ../shared/*.
+    root,
+    // Tailwind CSS v4 via its Turbopack loader, scanning this app's files for classes.
+    rules: {
+      '*.css': {
+        loaders: [{ loader: '@tailwindcss/turbopack', options: { base: __dirname } }],
+        as: '*.css',
+      },
+    },
+  },
   // Our server SDK should run as a normal Node package, not be bundled.
   serverExternalPackages: ['@flagsmith/nodejs'],
 };

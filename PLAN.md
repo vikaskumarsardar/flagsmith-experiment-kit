@@ -72,7 +72,7 @@ gives you:
 
 ### S6 — Traffic + the real experiment (Sat 28 evening)
 - [x] `scripts/traffic.ts`: about 500–1000 sessions with a stable ID per simulated user. Conversion rates are set in the script, and the README says so openly
-- [ ] Start the final experiment run early, then refresh results
+- [x] Start the final experiment run early, then refresh results
 - **Gate:** the doctor verdict and dashboard results agree, with screenshots saved
 
 ### S7 — README + fresh-clone test (Sat 28 night, about 2h)
@@ -105,3 +105,4 @@ gives you:
 | 2026-11-27 | S3 ✅ | 8 cookie jars → 5 control / 3 outcome, each sticky on reload. 3 clicks → results `control n=7 conv=1`, `outcome n=3 conv=2` (2 extra control exposures were readiness curls). `/api/convert` without a cookie → 400. If Flagsmith is down → control + fallback badge. After review fixes: users outside the rollout and disabled flags get control, `/api/convert` returns 503 on failure, the button shows errors, no ids are minted for HEAD/prefetch, and the badge is opt-in in production. Pausing the experiment = kill switch (verified). One commit for S3 (its items only work together) |
 | 2026-11-27 | S4 ✅ | Wiped instance → bootstrap → `setup`: 'n' = nothing changed, 'y' = 5 steps (flag, variation, metric, experiment, start). Rerun → 'Nothing to do'. Dashboard link → 200. Review fixes: compares a running experiment with the config (warns, exit 2), replaces stale drafts, doesn't add variations to a locked flag, validates weights and rollout |
 | 2026-11-27 | S5 ✅ | Healthy: 600 HTTP visitors → doctor all ✔ (control 287/36, outcome 315/44, SRM p=0.25). Verdict "No winner yet: +11.4%, interval −34% to +57%, need ~8.8k more per arm". Broken (`DEMO_BUG_UNSTABLE_ID=true`): ✘ "a new id was issued 4×", exit 1. Review fixes: probe evaluates without exposure (`x-experiment-probe` → getIdentityFlags), stale/failed refresh warnings, traffic input checks. `traffic.ts` (S6 item) pulled forward because doctor needed real traffic |
+| 2026-11-27 | S6 ✅ | Fresh instance → bootstrap → setup → 3000 HTTP visitors (10% vs 14% click). Flagsmith: control 1506/137 (9.1%), outcome 1494/199 (13.3%), lift +46.4%, CI [16.3%, 76.5%], >99% win, SRM p=0.83. Doctor verdict and dashboard agree (docs/dashboard-experiment.png). Probe check: 10+ probe visits added 0 exposures (+1 came from a manual curl). Found and fixed Tailwind not loading (turbopack loader rule) via screenshots |
