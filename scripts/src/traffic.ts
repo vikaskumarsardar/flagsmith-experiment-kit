@@ -1,11 +1,13 @@
 /**
- * npm run traffic [-- --visitors 600 --rate control=0.10 --rate outcome=0.14 --concurrency 8]
+ * npm run traffic [-- --visitors 3000 --rate control=0.10 --rate outcome=0.14 --concurrency 8]
  *
  * Simulated visitors for the demo app, sent over real HTTP so the whole path is exercised:
  * proxy.ts sets the id cookie → the page records an exposure → a click calls /api/convert.
  * Each visitor keeps their own cookie, like a browser. Click probabilities per variant are
  * set here, so the "true" effect is known. Say so wherever you show the results.
  */
+import './lib/env.js'; // loads the root .env (APP_URL)
+
 const APP_URL = (process.env.APP_URL ?? 'http://localhost:3000').replace(/\/$/, '');
 
 function parseArgs() {
@@ -21,7 +23,7 @@ function parseArgs() {
       rates[k] = Number(v);
     }
   });
-  const visitors = Number(get('--visitors') ?? 600);
+  const visitors = Number(get('--visitors') ?? 3000);
   const concurrency = Number(get('--concurrency') ?? 8);
   if (!Number.isInteger(visitors) || visitors < 1) throw new Error('--visitors must be a positive integer');
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('--concurrency must be a positive integer');

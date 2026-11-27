@@ -21,7 +21,7 @@ Clone it, run a few commands, and you have:
 
 ## Quickstart
 
-Requirements: Docker (with Compose v2), Node 20+.
+Requirements: Docker (with Compose v2), Node 20.9+.
 
 ```bash
 git clone <this repo> flagsmith-experiment-kit && cd flagsmith-experiment-kit
@@ -36,12 +36,13 @@ npm run dev                   # the demo app on http://localhost:3000
 In a second terminal:
 
 ```bash
-npm run traffic               # 600 simulated visitors through the real app
-npm run doctor                # is it wired right? who's winning?
+npm run traffic               # 3,000 simulated visitors through the real app (~40 s)
+npm run doctor                # is it wired right? who's winning? (wait ~5 s after traffic)
 ```
 
 **What success looks like:** `doctor` shows ✔ on every check and a verdict such as
 *"outcome" beats control: +46.4% signup clicks (95% interval +16.3% to +76.5%, 99.9% chance to win)*.
+Simulated clicks are random, so your numbers will differ. With fewer visitors (`-- --visitors 600`), expect *"No winner yet"*: that's doctor being honest about a small sample.
 Log into the dashboard at http://localhost:8000 (email `ADMIN_EMAIL`, password `ADMIN_PASSWORD` from `.env`) and open **Experiments** to see the same numbers.
 
 > Flagsmith lets you refresh experiment results **once every 5 minutes**. If doctor says results are stale, it tells you when to run it again.
@@ -139,7 +140,7 @@ With the bug switched on (`DEMO_BUG_UNSTABLE_ID=true`):
 |---|---|
 | **Unstable visitor id**: a new random id per request reshuffles people | Probes the running app: 5 visits with one cookie must give the same id and variant |
 | **Exposures on one side only**, or a skewed split | Zero-exposure check plus a sample-ratio-mismatch χ² test against the configured weights |
-| **Exposures rise, conversions stay flat**: the event isn't firing | Flags 0 conversions after 30+ exposures. Also catches case or spelling mismatches against the event names Flagsmith has received |
+| **Exposures rise, conversions stay flat**: the event isn't firing | Flags 0 conversions after 30+ exposures. Also catches case and punctuation mismatches (`SignupClicked` vs `signup_clicked`) against the event names Flagsmith has received |
 | **Boolean flag converted late** | The flag must be `MULTIVARIATE` |
 
 Then it reads Flagsmith's Bayesian results and gives a verdict it can defend: a variation only "wins" when the 95% credible interval is above zero. If not, it tells you roughly how many more users you need. `--json` gives machine-readable output, and the exit code is 1 when a check fails, so it can run in CI.
@@ -172,8 +173,8 @@ These came up while building it, and the kit works around them:
 | `FLAGSMITH_ENVIRONMENT_KEY`, `FLAGSMITH_PROJECT_ID` | bootstrap | which environment/project |
 | `FLAGSMITH_SERVER_KEY` | bootstrap | server-side SDK key (never sent to the browser) |
 | `ADMIN_PASSWORD` | bootstrap | dashboard login |
-| `SHOW_EXPERIMENT_BADGE` | you | 🧪 overlay showing the visitor's variant (always on in `npm run dev`) |
-| `APP_URL` | optional | where `traffic` and `doctor` find the app (default `http://localhost:3000`) |
+| `SHOW_EXPERIMENT_BADGE` | you | 🧪 overlay showing the visitor's variant. On by default in `npm run dev`, opt-in (`true`) for `next start`; `false` hides it |
+| `APP_URL` | optional | where `traffic` and `doctor` find the app (default `http://localhost:3000`). Can go in `.env` |
 
 ## Project layout
 
