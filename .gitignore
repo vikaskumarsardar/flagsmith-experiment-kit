@@ -7,3 +7,4 @@ dist/
 *.log
 .DS_Store
 fixtures/secrets*
+VIDEO_SCRIPT.md
