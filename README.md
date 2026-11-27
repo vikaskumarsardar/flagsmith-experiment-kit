@@ -176,13 +176,33 @@ These came up while building it, and the kit works around them:
 | `SHOW_EXPERIMENT_BADGE` | you | 🧪 overlay showing the visitor's variant. On by default in `npm run dev`, opt-in (`true`) for `next start`; `false` hides it |
 | `APP_URL` | optional | where `traffic` and `doctor` find the app (default `http://localhost:3000`). Can go in `.env` |
 
+## Tests
+
+```bash
+npm test                    # unit tests for the statistics (SRM χ², sample size): about 1 s
+npm run test:integration    # end-to-end, about 8 min (waits once for Flagsmith's 5-minute results refresh)
+```
+
+The integration test copies the repo into a temporary folder and runs the whole kit under its own Docker Compose project, so it never touches your stack's data. Stop your stack first (`docker compose stop`), because it needs ports 8000 and 3000.
+It covers 35 checks:
+- fresh install → bootstrap → setup → production build
+- running bootstrap and setup again
+- sticky variants, cookie and HEAD handling, `/api/convert` rules
+- 1,000 visitors → doctor all ✔, **exposures in Flagsmith equal real page visits exactly** (so doctor's probes add none)
+- doctor catching the unstable-id bug
+- the pause kill switch
+- Flagsmith going down (the app falls back to control) and recovering
+- config drift and validation
+- `npm run dev`
+
 ## Project layout
 
 ```
 docker-compose.yml        self-hosted Flagsmith (pinned 2.295.2, Experimentation on)
 experiment.config.ts      the experiment: flag, copy, weights, metric
 app/                      Next.js 16 demo app (proxy.ts, page.tsx, api/convert)
-scripts/src/              bootstrap · setup · doctor · traffic
+scripts/src/              bootstrap · setup · doctor · traffic (+ lib/: api client, stats, env)
+scripts/test/             integration.sh: end-to-end test
 shared/self-hosted.ts     events-URL workaround shared by app and scripts
 fixtures/                 real API responses the scripts were built against
 FACTS.md · PLAN.md        verified facts + build log from the hackathon

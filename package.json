@@ -17,6 +17,8 @@
     "dev": "npm run dev -w @kit/app",
     "setup": "npm run -s setup -w @kit/scripts --",
     "doctor": "npm run -s doctor -w @kit/scripts --",
-    "traffic": "npm run -s traffic -w @kit/scripts --"
+    "traffic": "npm run -s traffic -w @kit/scripts --",
+    "test": "npm run -s test -w @kit/scripts",
+    "test:integration": "bash scripts/test/integration.sh"
   }
 }

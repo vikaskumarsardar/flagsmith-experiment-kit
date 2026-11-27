@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# End-to-end test: fresh copy → self-hosted Flagsmith → bootstrap → setup → app → traffic → doctor,
+# plus failure cases (unstable-id bug, kill switch, Flagsmith down, config drift).
+#
+#   npm run test:integration          (~8 min: waits once for Flagsmith's 5-minute results refresh)
+#
+# Safe: it runs in a temporary copy under its own Docker Compose project, so your own
+# stack's data is never touched. It needs ports 8000 and 3000 free (`docker compose stop` first).
+set -u
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+TMP=$(mktemp -d)
+R=$TMP/kit
+export COMPOSE_PROJECT_NAME=fek-integration-test
+PASS=0; FAIL=0; FAILED=()
+
+ok()   { PASS=$((PASS+1)); echo "  ✔ $1"; }
+bad()  { FAIL=$((FAIL+1)); FAILED+=("$1: $2"); echo "  ✘ $1: $2"; }
+check(){ local name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name" "failed: $*"; fi; }
+strip(){ sed 's/\x1b\[[0-9;]*m//g'; }
+api()  { curl -s -H "Authorization: Api-Key $FLAGSMITH_ORG_API_KEY" -H 'Content-Type: application/json' "$@"; }
+port_pid(){ ss -ltnp 2>/dev/null | grep ":$1 " | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2; }
+app_stop(){ local p; p=$(port_pid 3000); [ -n "$p" ] && kill "$p"; sleep 1; }
+app_start(){ app_stop; (cd "$R/app" && env "$@" nohup npx next start -p 3000 > "$TMP/app.log" 2>&1 &)
+  for _ in $(seq 1 30); do curl -s -o /dev/null -I localhost:3000 && return 0; sleep 1; done; return 1; }
+visit(){ curl -s -c "$1" -b "$1" localhost:3000/ | grep -oE 'data-variant="[a-z]+"' | head -1 | cut -d'"' -f2; }
+doctor_json(){ npm run -s doctor -- --json --no-probe 2>/dev/null; }
+exposures(){ node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const j=JSON.parse(d);console.log(Object.values(j.results.variants).reduce((t,v)=>t+v.exposures,0))})'; }
+cleanup(){ app_stop; (cd "$R" 2>/dev/null && docker compose down -v >/dev/null 2>&1); rm -rf "$TMP"; }
+trap cleanup EXIT
+
+for port in 8000 3000; do
+  if ss -ltn 2>/dev/null | grep -q ":$port "; then
+    echo "Port $port is in use. Stop your stack first (docker compose stop; stop npm run dev)."; exit 2
+  fi
+done
+
+echo "== 1. Fresh copy → install → bootstrap → setup → production build"
+(cd "$ROOT" && git ls-files -co --exclude-standard -z | tar --null -T - -cf -) | (mkdir -p "$R" && cd "$R" && tar -xf -)
+cd "$R" && cp .env.example .env
+check "compose up" docker compose up -d
+check "npm install" npm install
+npm run -s bootstrap > "$TMP/b1" 2>&1 && grep -q "status: connected" "$TMP/b1" && ok "bootstrap (warehouse connected)" || bad "bootstrap" "$(tail -2 "$TMP/b1")"
+set -a; . ./.env; set +a
+npm run -s setup -- --yes 2>&1 | strip > "$TMP/s1"; grep -q "✓ 5. start" "$TMP/s1" && ok "setup creates + starts the experiment" || bad "setup" "$(tail -3 "$TMP/s1")"
+(cd app && npx next build > "$TMP/build.log" 2>&1) && ok "next build" || bad "next build" "see build output"
+app_start SHOW_EXPERIMENT_BADGE=true && ok "app starts (production)" || bad "app start" "timeout"
+
+echo "== 2. Idempotency"
+npm run -s bootstrap > "$TMP/b2" 2>&1 && grep -q "already in .env" "$TMP/b2" && ! grep -q "created" "$TMP/b2" && ok "bootstrap rerun creates nothing" || bad "bootstrap rerun" "$(grep -E 'created|✗' "$TMP/b2")"
+npm run -s setup 2>&1 | strip | grep -q "Nothing to do" && ok "setup rerun: nothing to do" || bad "setup rerun" "changes planned"
+
+echo "== 3. App behaviour"
+J=$TMP/jar; v1=$(visit "$J")
+[ -n "$v1" ] && grep -q fs_uid "$J" && ok "first visit: variant '$v1' + fs_uid cookie" || bad "first visit" "variant='$v1'"
+same=1; for _ in 1 2 3 4 5; do [ "$(visit "$J")" = "$v1" ] || same=0; done
+[ $same = 1 ] && ok "same variant across 5 reloads" || bad "sticky" "variant changed"
+seen=""; for _ in $(seq 1 12); do rm -f "$TMP/jx"; seen="$seen $(visit "$TMP/jx")"; done
+echo "$seen" | grep -q control && echo "$seen" | grep -q outcome && ok "both variants served across 12 new visitors" || bad "both variants" "$seen"
+[ "$(curl -s -I localhost:3000/ | grep -ci set-cookie)" = 0 ] && ok "HEAD does not mint an id" || bad "HEAD" "Set-Cookie on HEAD"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:3000/api/convert)" = 400 ] && ok "/api/convert without cookie → 400" || bad "convert without cookie" "not 400"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "$J" localhost:3000/api/convert)" = 204 ] && ok "/api/convert with cookie → 204" || bad "convert" "not 204"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Cookie: fs_uid=' localhost:3000/)" = 200 ] && ok "empty cookie still renders" || bad "empty cookie" "not 200"
+curl -s localhost:3000/ | grep -q pricing_cta && ok "badge shown with SHOW_EXPERIMENT_BADGE=true" || bad "badge" "missing"
+PAGE_VISITS=$((1 + 12 + 1 + 1))   # first visitor + 12 new + empty-cookie + badge (HEAD and reloads add none)
+
+echo "== 4. Traffic → doctor (healthy)"
+npm run -s traffic -- --visitors 1000 --concurrency 10 > "$TMP/t" 2>&1 && ok "traffic: 1000 visitors" || bad "traffic" "$(tail -2 "$TMP/t")"
+TV=$(grep -E '^\s+(control|outcome) ' "$TMP/t" | awk '{s+=$2} END{print s}')
+sleep 5
+npm run -s doctor > "$TMP/d" 2>&1; rc=$?
+[ $rc = 0 ] && ! strip < "$TMP/d" | grep -q "✘" && ok "doctor: no ✘, exit 0" || bad "doctor" "exit=$rc"
+strip < "$TMP/d" | grep -q "Visitors keep the same id and variant.*always" && ok "identity probe passes" || bad "identity probe" "not passing"
+doctor_json | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>JSON.parse(d))' && ok "--json is valid JSON" || bad "--json" "invalid"
+echo "   (waiting for Flagsmith's 5-minute results refresh window…)"
+for _ in $(seq 1 40); do npm run -s doctor -- --no-probe 2>&1 | strip | grep -q "refresh limited" || break; sleep 10; done
+N=$(doctor_json | exposures); EXPECT=$((TV + PAGE_VISITS))
+[ "$N" = "$EXPECT" ] && ok "exposures exact: Flagsmith $N = page visits $EXPECT (doctor's probes add none)" || bad "exposure count" "Flagsmith=$N expected=$EXPECT"
+
+echo "== 5. Doctor catches the unstable-id bug"
+app_start DEMO_BUG_UNSTABLE_ID=true
+npm run -s doctor > "$TMP/d5" 2>&1; rc=$?
+[ $rc = 1 ] && strip < "$TMP/d5" | grep -q "✘ Visitors keep the same id" && ok "bug mode → ✘ identity, exit 1" || bad "bug mode" "exit=$rc"
+app_start
+
+echo "== 6. Kill switch (pause)"
+E=localhost:8000/api/v1/environments/$FLAGSMITH_ENVIRONMENT_KEY
+EXP=$(api "$E/experiments/" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).results[0].id))')
+api -X POST "$E/experiments/$EXP/pause/" > /dev/null
+html=$(curl -s -b "$J" localhost:3000/)
+echo "$html" | grep -q 'data-variant="control"' && echo "$html" | grep -q 'not enrolled' && ok "paused → everyone sees control" || bad "pause" "variant still served"
+npm run -s doctor -- --no-probe 2>&1 | strip | grep -q "! Experiment is running.*paused" && ok "doctor warns: paused" || bad "doctor paused" "no warning"
+api -X POST "$E/experiments/$EXP/start/" > /dev/null
+[ "$(visit "$J")" = "$v1" ] && ok "resumed → same variant as before" || bad "resume" "variant changed"
+
+echo "== 7. Flagsmith down → app degrades to control"
+docker compose stop flagsmith > /dev/null 2>&1
+code=$(curl -s -o "$TMP/down.html" -w '%{http_code}' -b "$J" localhost:3000/)
+[ "$code" = 200 ] && grep -q 'data-variant="control"' "$TMP/down.html" && grep -q fallback "$TMP/down.html" && ok "page 200 with control + fallback" || bad "Flagsmith down" "code=$code"
+c2=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "$J" localhost:3000/api/convert)
+{ [ "$c2" = 204 ] || [ "$c2" = 503 ]; } && ok "/api/convert does not 500 (got $c2)" || bad "convert while down" "$c2"
+npm run -s doctor 2>&1 | strip | grep -q "✗" && ok "doctor fails with a friendly error" || bad "doctor while down" "no friendly error"
+docker compose start flagsmith > /dev/null 2>&1
+for _ in $(seq 1 40); do curl -s -o /dev/null localhost:8000/health/liveness/ && break; sleep 2; done
+[ -n "$(visit "$J")" ] && ok "recovers after Flagsmith restarts" || bad "recovery" "no variant"
+
+echo "== 8. Config validation + drift"
+cp experiment.config.ts "$TMP/cfg"
+sed -i 's/weight: 50 }/weight: 30 }/' experiment.config.ts
+npm run -s setup > "$TMP/s8" 2>&1; rc=$?
+[ $rc = 2 ] && strip < "$TMP/s8" | grep -q "outcome 50% vs config 30%" && ok "drift detected, exit 2" || bad "drift" "exit=$rc"
+sed -i 's/weight: 30 }/weight: 120 }/' experiment.config.ts
+npm run -s setup 2>&1 | strip | grep -q "must stay below 100" && ok "invalid weights rejected" || bad "validation" "not rejected"
+cp "$TMP/cfg" experiment.config.ts
+npm run -s traffic -- --rate outcome=14 2>&1 | grep -q "between 0 and 1" && ok "traffic rejects a bad --rate" || bad "traffic args" "accepted"
+
+echo "== 9. Doctor without the app"
+app_stop
+npm run -s doctor 2>&1 | strip | grep -q "– Visitors keep.*not reachable" && ok "probe skipped when the app is down" || bad "probe skip" "?"
+
+echo "== 10. npm run dev"
+(cd "$R" && nohup npm run dev > "$TMP/dev.log" 2>&1 &)
+for _ in $(seq 1 60); do curl -s -o /dev/null -I localhost:3000 && break; sleep 1; done
+curl -s -H 'x-experiment-probe: 1' -H 'Cookie: fs_uid=dev-check' localhost:3000/ | grep -q data-variant && ok "next dev renders the experiment" || bad "next dev" "no variant"
+
+echo; echo "==== $PASS passed, $FAIL failed"
+for f in "${FAILED[@]}"; do echo "  ✘ $f"; done
+[ $FAIL = 0 ]
