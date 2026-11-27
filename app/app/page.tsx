@@ -1,6 +1,6 @@
 import { cookies, headers } from 'next/headers';
 import { SignupButton } from '@/components/SignupButton';
-import { getCtaAssignment } from '@/lib/flagsmith';
+import { controlAssignment, getCtaAssignment } from '@/lib/flagsmith';
 import { PROBE_HEADER, UID_COOKIE } from '@/lib/identity';
 import { experiment } from '../../experiment.config';
 
@@ -12,11 +12,10 @@ const tiers = [
 
 export default async function Pricing() {
   const uid = (await cookies()).get(UID_COOKIE)?.value;
-  // No id (e.g. cookies blocked): render control without recording an exposure.
+  // `npm run doctor` probes the page; those visits must not count as exposures.
   const isProbe = (await headers()).get(PROBE_HEADER) === '1';
-  const cta = uid
-    ? await getCtaAssignment(uid, { recordExposure: !isProbe })
-    : { value: experiment.control.value, variant: experiment.control.key, enrolled: false, fallback: 'no visitor id' };
+  // No id (e.g. cookies blocked): render control without recording an exposure.
+  const cta = uid ? await getCtaAssignment(uid, { recordExposure: !isProbe }) : controlAssignment('no visitor id');
   // Debug overlay: on in dev, opt-in elsewhere (SHOW_EXPERIMENT_BADGE=true).
   const showBadge = process.env.SHOW_EXPERIMENT_BADGE === 'true'
     || (process.env.NODE_ENV !== 'production' && process.env.SHOW_EXPERIMENT_BADGE !== 'false');

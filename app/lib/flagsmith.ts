@@ -34,6 +34,11 @@ export type Assignment = {
   fallback?: string;
 };
 
+/** What everyone sees outside the experiment. `fallback` says why, when something went wrong. */
+export function controlAssignment(fallback?: string): Assignment {
+  return { value: experiment.control.value, variant: experiment.control.key, enrolled: false, ...(fallback ? { fallback } : {}) };
+}
+
 /**
  * Which CTA copy should this user see? Calling it records an exposure for enrolled users
  * (results count each identity once, however often it is exposed).
@@ -41,32 +46,31 @@ export type Assignment = {
  * (kill switch), or the user is outside the experiment's rollout.
  */
 export async function getCtaAssignment(userId: string, opts: { recordExposure?: boolean } = {}): Promise<Assignment> {
-  const control: Assignment = { value: experiment.control.value, variant: experiment.control.key, enrolled: false };
   try {
     // getExperimentFlag records an exposure; getIdentityFlags evaluates the same way without one
     // (used by `npm run doctor`'s probe so health checks don't add fake users to the test).
     const raw = opts.recordExposure === false
       ? (await client().getIdentityFlags(userId)).getFlag(experiment.flag)
       : await client().getExperimentFlag(experiment.flag, userId);
-    if (raw.isDefault) return { ...control, fallback: 'flag not found' };
+    if (raw.isDefault) return controlAssignment('flag not found');
     const flag = raw as Flag; // identity evaluation → a full Flag with variant/experiment
-    if (!flag.enabled) return { ...control, fallback: 'flag disabled' };
+    if (!flag.enabled) return controlAssignment('flag disabled');
     // Not enrolled users are still bucketed into a variant by the SDK; they must see control.
-    if (!flag.experiment?.inExperiment) return control;
+    if (!flag.experiment?.inExperiment) return controlAssignment();
     return {
-      value: typeof flag.value === 'string' && flag.value ? flag.value : control.value,
+      value: typeof flag.value === 'string' && flag.value ? flag.value : experiment.control.value,
       variant: flag.variant ?? experiment.control.key,
       enrolled: true,
     };
   } catch (e) {
-    return { ...control, fallback: (e as Error).message.slice(0, 120) };
+    return controlAssignment((e as Error).message.slice(0, 120));
   }
 }
 
 /** Record the conversion for the same identity that was exposed. Returns false if it couldn't. */
-export function trackConversion(userId: string, value?: number): boolean {
+export function trackConversion(userId: string): boolean {
   try {
-    client().trackEvent(experiment.metric.event, { identifier: userId, value });
+    client().trackEvent(experiment.metric.event, { identifier: userId });
     return true;
   } catch (e) {
     console.error('[experiment] trackEvent failed:', (e as Error).message);
