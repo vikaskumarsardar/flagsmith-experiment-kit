@@ -14,6 +14,7 @@
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
     "bootstrap": "npm run -s bootstrap -w @kit/scripts",
-    "dev": "npm run dev -w @kit/app"
+    "dev": "npm run dev -w @kit/app",
+    "setup": "npm run -s setup -w @kit/scripts --"
   }
 }

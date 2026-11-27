@@ -61,7 +61,7 @@ gives you:
 - **Gate:** two browsers (normal + incognito) can show different CTAs. Reloading keeps the same one. A click adds a conversion in the results after refresh
 
 ### S4 — `npm run setup` (Sat 28 midday, about 2.5h)
-- [ ] `experiment.config.ts` (flag, variations, weights, metric, hypothesis)
+- [x] `experiment.config.ts` (flag, variations, weights, metric, hypothesis)
 - [ ] `scripts/setup.ts`: check the warehouse, then create the flag, options, metric and experiment. **Prints a plan and asks y/N before changing anything**. Safe to run twice
 - **Gate:** run against a clean environment, and the experiment appears in the dashboard. Running it again doesn't duplicate anything
 
@@ -103,3 +103,4 @@ gives you:
 | 2026-11-27 | S1 ✅ | Flagsmith 2.295.2 pinned. `npm run bootstrap` works on a wiped instance (`down -v`) and reruns cleanly. Gate: warehouse-connections lists the `flagsmith` connection (status created → pending_connection) |
 | 2026-11-27 | S2 ✅ | Fresh instance → flag + metric + experiment via REST → 400 SDK identities. Gate: results `control n=200 conv=34`, `variant n=200 conv=75`, lift +121%, CI [0.42, 1.99], chance_to_win 0.9987. Fixed: warehouse must be `postgres`+`{source:flagsmith_database}`. Found an SDK/server trailing-slash mismatch on events and worked around it |
 | 2026-11-27 | S3 ✅ | 8 cookie jars → 5 control / 3 outcome, each sticky on reload. 3 clicks → results `control n=7 conv=1`, `outcome n=3 conv=2` (2 extra control exposures were readiness curls). `/api/convert` without a cookie → 400. If Flagsmith is down → control + fallback badge. After review fixes: users outside the rollout and disabled flags get control, `/api/convert` returns 503 on failure, the button shows errors, no ids are minted for HEAD/prefetch, and the badge is opt-in in production. Pausing the experiment = kill switch (verified). One commit for S3 (its items only work together) |
+| 2026-11-27 | S4 ✅ | Wiped instance → bootstrap → `setup`: 'n' = nothing changed, 'y' = 5 steps (flag, variation, metric, experiment, start). Rerun → 'Nothing to do'. Dashboard link → 200. Review fixes: compares a running experiment with the config (warns, exit 2), replaces stale drafts, doesn't add variations to a locked flag, validates weights and rollout |

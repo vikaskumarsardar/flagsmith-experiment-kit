@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "bootstrap": "tsx src/bootstrap.ts"
+    "bootstrap": "tsx src/bootstrap.ts",
+    "setup": "tsx src/setup.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
