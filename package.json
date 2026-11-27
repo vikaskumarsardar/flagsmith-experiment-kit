@@ -1,0 +1,12 @@
+{
+  "name": "flagsmith-experiment-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted Flagsmith + Next.js A/B testing starter: setup, doctor and traffic tools included.",
+  "license": "MIT",
+  "workspaces": ["scripts"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

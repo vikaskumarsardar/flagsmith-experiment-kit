@@ -1,0 +1,67 @@
+# FACTS.md — the only source of truth for Flagsmith details
+
+**Rule:** code may only use a Flagsmith package, method, endpoint or option listed under ✅ VERIFIED.
+Anything under ⚠️ UNVERIFIED must be checked first: against the running instance's
+`swagger.json`, the installed package's `.d.ts` files, or a real request. Once checked,
+move it to ✅ with the source. If something isn't here, look it up and don't guess.
+
+Last updated: 2026-11-27
+
+---
+
+## Hackathon (wemakedevs.org/hackathons/flagsmith/rules)
+- ✅ Deadline **2026-11-29 20:00 IST** (14:30 UTC). Late submissions are not accepted.
+- ✅ Submit: public GitHub repo; README with setup steps and how Flagsmith is used; short demo video (2–3 min suggested).
+- ✅ Judging: Use of Flagsmith · Impact · Creativity · Demo video (about 25% per the how-to-win blog).
+- ✅ Track 03: self-hosted Flagsmith; integrations, plugins, dev tools; **reusable** (README, sane defaults, working example).
+- ✅ Track 01: clear hypothesis; versions behind a flag; metric from real events; explainable results. Simulated traffic is OK.
+- ✅ An entry is judged in every track it enters.
+
+## Self-hosting (docs.flagsmith.com/deployment-self-hosting/hosting-guides/docker + raw docker-compose.yml)
+- ✅ `curl -o docker-compose.yml https://raw.githubusercontent.com/Flagsmith/flagsmith/main/docker-compose.yml`
+- ✅ Services: `postgres` (postgres:15.5-alpine), `migrate-db`, `flagsmith` (serve, port 8000), `flagsmith-task-processor` (port 8001→8000). Image `docker.flagsmith.com/flagsmith/flagsmith:latest`.
+- ✅ The compose file sets `EXPERIMENTATION_ENABLED: 'true'`, `DJANGO_SECRET_KEY`, `WAREHOUSE_CREDENTIALS_SECRET`, `TASK_RUN_METHOD: TASK_PROCESSOR`, `FLAGSMITH_DOMAIN: localhost:8000`.
+- ✅ UI and API are both at http://localhost:8000. The API is at http://localhost:8000/api/v1/.
+- ✅ First admin: the dashboard "Welcome to Flagsmith" → Get Started. Or `docker compose exec flagsmith flagsmith createsuperuser`. Or the bootstrap env vars `ALLOW_ADMIN_INITIATION_VIA_CLI=true`, `ADMIN_EMAIL`, `ORGANISATION_NAME`, `PROJECT_NAME`. **No default credentials are documented.**
+- ✅ Swagger is served at `/api/v1/docs/`, and `swagger.json` exists on SaaS. Once the local instance is up, save `http://localhost:8000/api/v1/swagger.json` as the source of truth for REST paths.
+
+## Experimentation on self-hosted (docs.flagsmith.com/experimentation/self-hosting)
+- ✅ "Experimentation works in both the Open Source version and the Enterprise Edition."
+- ✅ Requires `EXPERIMENTATION_ENABLED=true`, or the Warehouse tab is hidden.
+- ✅ Warehouse: Environment Settings → Warehouse → **Flagsmith database** → Enable. This needs Postgres and is meant "only for trying out experimentation".
+- ✅ Each environment needs one warehouse connection before an experiment can be created.
+- ✅ Events older than 10 days or more than 24 hours in the future are rejected; batches over 2 MiB are rejected.
+- ⚠️ Events URL: one doc says `http://localhost:8000/api/` (agent prompt), another says `http://localhost:8000/api/v1/events/` (self-hosting page). **Check in Sprint 2.**
+
+## Experiment model (create-an-experiment, create-metrics, analyse-an-experiment)
+- ✅ The flag must be **multivariate**. The current value is control. Only one active experiment per flag.
+- ✅ Bucketing is deterministic per identity key. Weights sum to 100.
+- ✅ While running, the flag and variations are locked. Ending is final (no restart) and freezes results.
+- ✅ Metric aggregations: occurrence, count, sum, mean. The event name is case-sensitive; unmatched events are silently ignored.
+- ✅ Results: refresh at most once per 5 minutes. Shows Exposures, Delta, 95% credible interval, Win probability. A banner appears at 95%.
+
+## REST (from the "set up with a coding agent" prompt; base `http://localhost:8000/api/v1/`)
+- ✅ Auth header: `Authorization: Api-Key <org API key>` (Organisation Settings → API Access).
+- ✅ `POST environments/<envKey>/experiment-metrics/` with body `{"name","aggregation":"occurrence","direction":"up","definition":{"version":1,"event":"<event>"}}`
+- ✅ `POST environments/<envKey>/experiments/` with body `{feature, name, hypothesis, metrics:[{metric, expected_direction:"increase"}], experiment_rollout:{enabled:true, rollout_percentage:100, feature_state_value:{type:"string",value:"control"}, multivariate_feature_state_values:[{multivariate_feature_option, percentage_allocation:50}]}}`. Created **not started**.
+- ✅ `POST environments/<envKey>/experiments/<id>/start/`
+- ✅ `GET environments/<envKey>/warehouse-connections/`
+- ✅ `POST environments/<envKey>/experiments/<id>/results/refresh/` then `GET .../results/`
+- ⚠️ REST paths for **creating a feature** and **multivariate options**: not found in the docs. Get them from local swagger.json.
+- ⚠️ Response schemas (experiment status values, results JSON shape): unknown. Capture real responses into `fixtures/` before writing parsers.
+
+## JS SDKs (docs.flagsmith.com/experimentation/run-an-experiment, clients/javascript, nextjs-and-ssr)
+- ✅ Client/React: `@flagsmith/flagsmith@^12.4.0`. Node: `@flagsmith/nodejs@^9.1.0` (the old `flagsmith-nodejs` package can't run experiments).
+- ✅ JS init: `flagsmith.init({ environmentID, enableEvents: true, api: '<url>/api/v1/', eventProcessorConfig: { eventsApiUrl } })`. `eventProcessorConfig` requires `enableEvents`.
+- ✅ JS: `identify(id)`, `getExperimentFlag(name)` (records an exposure), `trackEvent(name, {value?, identifier?})`, `trackExposureEvent`, `flushEvents()`. Events are buffered and sent every 10 seconds.
+- ✅ React: `FlagsmithProvider`, `useExperiment` from `@flagsmith/flagsmith/react`. SSR: `@flagsmith/flagsmith/isomorphic`, `createFlagsmithInstance()`, `getState()`/`setState()`, and `serverState` prop.
+- ✅ Node: `import { Flagsmith } from '@flagsmith/nodejs'`; `new Flagsmith({ environmentKey, enableEvents: true, apiUrl, eventProcessorConfig: { eventsApiUrl } })`; `await getExperimentFlag(flag, identifier)`; `trackEvent(name, {identifier, value})`; `await close()` flushes.
+- ✅ Returned flag has `.value` and `.variant`. Exposures are deduplicated per identity.
+- ⚠️ The JS API reference table does not list `getExperimentFlag`, `trackEvent`, `enableEvents` or `flushEvents`. **Confirm in the installed package's `.d.ts`** (Sprint 2).
+- ✅ Server-side SDKs need the **server-side** environment key. Never ship it to the browser.
+
+## CLI (docs.flagsmith.com/integrating-with-flagsmith/CLI)
+- ✅ Install: `curl -fsSL https://get.flagsmith.com | sh` (to `~/.local/bin`). `@flagsmith/cli` on npm is the **legacy** CLI.
+- ✅ `flagsmith init`, `flag list`, `flag enable`, `evaluate --identity`, `api <path>`. Env vars: `FLAGSMITH_API_KEY`, `FLAGSMITH_API_URL`/`--api-url`.
+- ⚠️ `feature create`, `feature variant add --key --weight`, `feature get --json`: these appear only in the agent prompt. Check with `flagsmith --help`.
+- ✅ The MCP server **can't start experiments**, so don't build on it.

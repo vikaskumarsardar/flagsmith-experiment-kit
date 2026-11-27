@@ -1,0 +1,102 @@
+# Toggle Wars — Plan
+
+**Target:** Track 03 (self-hosted OSS, PS5 + GTA 6). Also entered in Track 01 (real A/B test, $2,000) with the same project.
+**Deadline:** Sun 2026-11-29 20:00 IST. **Our deadline: Sun 14:00 IST** (6 hours of buffer).
+**Stack:** TypeScript everywhere. Next.js (App Router), Node scripts via `tsx`, Docker Compose.
+
+## What we're building
+**`flagsmith-experiment-kit`** (working name): a self-hosted A/B testing starter you can clone and run.
+
+```
+git clone … && cp .env.example .env && docker compose up && npm run setup
+```
+gives you:
+1. **Self-hosted Flagsmith** with Experimentation on and the Postgres warehouse.
+2. A **Next.js demo app** with the experiment wired correctly: multivariate flag, stable ID cookie, exposure tracking, conversion `trackEvent`, and a fallback when Flagsmith is down.
+3. **`npm run setup`**: creates the flag, variations, metric and experiment through the API, from a single `experiment.config.ts`.
+4. **`npm run doctor`**: catches the four mistakes that ruin results (unstable ID, one-sided exposures, flat conversions, boolean flag converted late), then explains the result in plain English.
+5. **`npm run traffic`**: simulated sessions, so you get a real result in the demo.
+
+**The experiment (Track 01):** a pricing page CTA. Control "Start free trial" vs variant "Start building in 2 minutes". Metric: `signup_clicked` (occurrence, up).
+*Hypothesis:* "Naming the outcome increases signup clicks vs naming the action."
+
+## Rules so we don't hallucinate
+1. **FACTS.md is the source of truth.** Only use ✅ facts. Check ⚠️ items against `swagger.json`, the `.d.ts` files, or a real request before using them.
+2. **Save real API responses to `fixtures/`** before writing code that parses them.
+3. **Every sprint has a gate:** a command whose output proves it's done. A sprint isn't done until its gate passes. Paste the gate output into the log below.
+4. **Riskiest part first.** Sprint 2 proves the experiment loop works on self-hosted before we build on it.
+5. **Scope freeze.** New ideas go in the Parking lot, not into the current sprint.
+6. **No secrets in git.** Keys go in `.env` only, which is gitignored. `.env.example` has placeholders.
+
+---
+
+## Sprints
+
+### S0 — Ground + scaffold (Fri 27, about 1h)
+- [x] Create `flagsmith-experiment-kit/` (repo root = `wemakedevs/`), `git init`, `.gitignore`, `.env.example`, root `package.json` (npm workspaces: `app`, `scripts`)
+- [ ] User: create a public GitHub repo (deferred to the end; it's outward-facing)
+- **Gate:** `npm install` succeeds and `git status` is clean after the first commit
+
+### S1 — Self-hosted Flagsmith running (Fri 27, about 1.5h)
+- [ ] Use the official `docker-compose.yml`, pinned to an image version (not `latest`), with secrets moved to `.env`
+- [ ] `docker compose up -d`, then create the admin through the dashboard (user does this in the browser)
+- [ ] Create a project and use the Development environment. Get the client key, server key and org API key into `.env`
+- [ ] Enable the warehouse: Environment Settings → Warehouse → Flagsmith database
+- [ ] Save `http://localhost:8000/api/v1/swagger.json` to `fixtures/swagger.json`, then fill in the ⚠️ REST paths in FACTS.md
+- **Gate:** `curl -H "Authorization: Api-Key $KEY" localhost:8000/api/v1/environments/$ENV/warehouse-connections/` shows a connection
+
+### S2 — SPIKE: prove the experiment loop (Fri 27 night, about 3h) ⚠️ biggest risk
+- [ ] Create a multivariate flag `cta_copy` with control and variant (UI or API; record which way worked)
+- [ ] Create the metric and experiment with the FACTS.md REST bodies, then start it
+- [ ] `scripts/spike.ts`: `@flagsmith/nodejs`, 50 identities, `getExperimentFlag` + `trackEvent` for some of them, `close()`
+- [ ] Check the events URL (the ⚠️ in FACTS.md) and the SDK method names in the `.d.ts` files
+- [ ] Refresh results and save the JSON to `fixtures/results.json`
+- **Gate:** the results endpoint shows **exposures > 0 for both variations** and conversions > 0
+- **If it fails:** debug for at most 2h, then ask on the Flagsmith Discord. **Fallback:** Flagsmith Cloud for experiments plus self-hosting for the flags only (weaker for Track 03)
+
+### S3 — Next.js demo app (Sat 28 morning, about 3h)
+- [ ] `app/`: a pricing page. Middleware sets a stable `fs_uid` cookie
+- [ ] Server: read the variation. Client: `FlagsmithProvider` + `useExperiment`; CTA click → `trackEvent('signup_clicked')`
+- [ ] `defaultFlags` / fallback: the page still renders control if Flagsmith is down
+- **Gate:** two browsers (normal + incognito) can show different CTAs. Reloading keeps the same one. A click adds a conversion in the results after refresh
+
+### S4 — `npm run setup` (Sat 28 midday, about 2.5h)
+- [ ] `experiment.config.ts` (flag, variations, weights, metric, hypothesis)
+- [ ] `scripts/setup.ts`: check the warehouse, then create the flag, options, metric and experiment. **Prints a plan and asks y/N before changing anything**. Safe to run twice
+- **Gate:** run against a clean environment, and the experiment appears in the dashboard. Running it again doesn't duplicate anything
+
+### S5 — `npm run doctor` (Sat 28 afternoon, about 3h)
+- [ ] The four checks, using the results/exposures API (parser built from `fixtures/`)
+- [ ] Plain-English verdict: "Not enough data: the interval spans zero" / "Variant is winning with X% probability"
+- **Gate:** doctor shows ❌ on a deliberately broken run (random ID per request) and ✅ on the healthy one
+
+### S6 — Traffic + the real experiment (Sat 28 evening)
+- [ ] `scripts/traffic.ts`: about 500–1000 sessions with a stable ID per simulated user. Conversion rates are set in the script, and the README says so openly
+- [ ] Start the final experiment run early, then refresh results
+- **Gate:** the doctor verdict and dashboard results agree, with screenshots saved
+
+### S7 — README + fresh-clone test (Sat 28 night, about 2h)
+- [ ] README: what it is, a 3-command quickstart, env vars, how Flagsmith is used, architecture diagram, results, limitations
+- [ ] **Fresh-clone test:** clone into `/tmp`, follow the README exactly, fix anything that breaks
+- [ ] Push to GitHub
+- **Gate:** the fresh clone reaches a working app plus `doctor` with no manual fixes
+
+### S8 — Video + submit (Sun 29, before 14:00 IST)
+- [ ] Script: 15s problem → 1.5–2 min working demo (compose up → setup approve → app → traffic → doctor → dashboard) → 15s Flagsmith recap
+- [ ] Record (OBS), upload (YouTube unlisted)
+- [ ] Submit on wemakedevs.org with **both Track 03 and Track 01** selected
+- **Gate:** submission confirmation screenshot
+
+---
+
+## Parking lot (only if everything above is done)
+- Track 04: package setup + doctor as a Flagsmith Agent Skill
+- `npx create-flagsmith-experiment` scaffolder
+- Guardrail metric
+- Log annotator (tag logs with the variation)
+
+## Log
+| When | Sprint | Gate result / notes |
+|---|---|---|
+| 2026-11-27 | Plan | FACTS.md + PLAN.md written. Docker 29.2 OK, 22 GB free |
+| 2026-11-27 | S0 ✅ | npm install OK (@flagsmith/nodejs 9.5.0, tsx, ts5); `npm run typecheck` passes |
