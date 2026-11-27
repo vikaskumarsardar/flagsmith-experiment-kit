@@ -24,7 +24,7 @@ Clone it, run a few commands, and you have:
 Requirements: Docker (with Compose v2), Node 20.9+.
 
 ```bash
-git clone <this repo> flagsmith-experiment-kit && cd flagsmith-experiment-kit
+git clone https://github.com/vikaskumarsardar/flagsmith-experiment-kit.git && cd flagsmith-experiment-kit
 cp .env.example .env          # change the secrets at the top for anything beyond your laptop
 docker compose up -d          # self-hosted Flagsmith on http://localhost:8000 (first start takes ~1 min)
 npm install
