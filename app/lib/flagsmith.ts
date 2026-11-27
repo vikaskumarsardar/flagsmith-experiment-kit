@@ -1,5 +1,5 @@
 import 'server-only';
-import { Flagsmith } from '@flagsmith/nodejs';
+import { Flagsmith, type Flag } from '@flagsmith/nodejs';
 import { experiment } from '../../experiment.config';
 import { selfHostedEventsUrl } from '../../shared/self-hosted';
 
@@ -40,11 +40,16 @@ export type Assignment = {
  * Never throws. Control is rendered when Flagsmith is down, the flag is missing or disabled
  * (kill switch), or the user is outside the experiment's rollout.
  */
-export async function getCtaAssignment(userId: string): Promise<Assignment> {
+export async function getCtaAssignment(userId: string, opts: { recordExposure?: boolean } = {}): Promise<Assignment> {
   const control: Assignment = { value: experiment.control.value, variant: experiment.control.key, enrolled: false };
   try {
-    const flag = await client().getExperimentFlag(experiment.flag, userId);
-    if (!('variant' in flag) || flag.isDefault) return { ...control, fallback: 'flag not found' };
+    // getExperimentFlag records an exposure; getIdentityFlags evaluates the same way without one
+    // (used by `npm run doctor`'s probe so health checks don't add fake users to the test).
+    const raw = opts.recordExposure === false
+      ? (await client().getIdentityFlags(userId)).getFlag(experiment.flag)
+      : await client().getExperimentFlag(experiment.flag, userId);
+    if (raw.isDefault) return { ...control, fallback: 'flag not found' };
+    const flag = raw as Flag; // identity evaluation → a full Flag with variant/experiment
     if (!flag.enabled) return { ...control, fallback: 'flag disabled' };
     // Not enrolled users are still bucketed into a variant by the SDK; they must see control.
     if (!flag.experiment?.inExperiment) return control;

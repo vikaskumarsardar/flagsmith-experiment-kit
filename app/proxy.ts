@@ -7,7 +7,10 @@ import { UID_COOKIE, UID_MAX_AGE } from './lib/identity';
  * A new random id per request would reassign people to variants all the time and ruin the test.
  */
 export function proxy(request: NextRequest) {
-  if (request.cookies.get(UID_COOKIE)?.value) return NextResponse.next();
+  // DEMO ONLY: DEMO_BUG_UNSTABLE_ID=true re-creates the classic mistake (a new id on every
+  // request) so `npm run doctor` can be shown catching it. Never set this for real.
+  const demoBug = process.env.DEMO_BUG_UNSTABLE_ID === 'true';
+  if (!demoBug && request.cookies.get(UID_COOKIE)?.value) return NextResponse.next();
   // Don't mint ids for prefetches or HEAD checks: those aren't visits.
   const isPrefetch = request.headers.get('next-router-prefetch') || request.headers.get('purpose') === 'prefetch';
   if (request.method === 'HEAD' || isPrefetch) return NextResponse.next();

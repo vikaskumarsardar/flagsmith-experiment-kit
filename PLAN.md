@@ -66,12 +66,12 @@ gives you:
 - **Gate:** run against a clean environment, and the experiment appears in the dashboard. Running it again doesn't duplicate anything
 
 ### S5 — `npm run doctor` (Sat 28 afternoon, about 3h)
-- [ ] The four checks, using the results/exposures API (parser built from `fixtures/`)
-- [ ] Plain-English verdict: "Not enough data: the interval spans zero" / "Variant is winning with X% probability"
+- [x] The four checks, using the results/exposures API (parser built from `fixtures/`)
+- [x] Plain-English verdict: "Not enough data: the interval spans zero" / "Variant is winning with X% probability"
 - **Gate:** doctor shows ❌ on a deliberately broken run (random ID per request) and ✅ on the healthy one
 
 ### S6 — Traffic + the real experiment (Sat 28 evening)
-- [ ] `scripts/traffic.ts`: about 500–1000 sessions with a stable ID per simulated user. Conversion rates are set in the script, and the README says so openly
+- [x] `scripts/traffic.ts`: about 500–1000 sessions with a stable ID per simulated user. Conversion rates are set in the script, and the README says so openly
 - [ ] Start the final experiment run early, then refresh results
 - **Gate:** the doctor verdict and dashboard results agree, with screenshots saved
 
@@ -104,3 +104,4 @@ gives you:
 | 2026-11-27 | S2 ✅ | Fresh instance → flag + metric + experiment via REST → 400 SDK identities. Gate: results `control n=200 conv=34`, `variant n=200 conv=75`, lift +121%, CI [0.42, 1.99], chance_to_win 0.9987. Fixed: warehouse must be `postgres`+`{source:flagsmith_database}`. Found an SDK/server trailing-slash mismatch on events and worked around it |
 | 2026-11-27 | S3 ✅ | 8 cookie jars → 5 control / 3 outcome, each sticky on reload. 3 clicks → results `control n=7 conv=1`, `outcome n=3 conv=2` (2 extra control exposures were readiness curls). `/api/convert` without a cookie → 400. If Flagsmith is down → control + fallback badge. After review fixes: users outside the rollout and disabled flags get control, `/api/convert` returns 503 on failure, the button shows errors, no ids are minted for HEAD/prefetch, and the badge is opt-in in production. Pausing the experiment = kill switch (verified). One commit for S3 (its items only work together) |
 | 2026-11-27 | S4 ✅ | Wiped instance → bootstrap → `setup`: 'n' = nothing changed, 'y' = 5 steps (flag, variation, metric, experiment, start). Rerun → 'Nothing to do'. Dashboard link → 200. Review fixes: compares a running experiment with the config (warns, exit 2), replaces stale drafts, doesn't add variations to a locked flag, validates weights and rollout |
+| 2026-11-27 | S5 ✅ | Healthy: 600 HTTP visitors → doctor all ✔ (control 287/36, outcome 315/44, SRM p=0.25). Verdict "No winner yet: +11.4%, interval −34% to +57%, need ~8.8k more per arm". Broken (`DEMO_BUG_UNSTABLE_ID=true`): ✘ "a new id was issued 4×", exit 1. Review fixes: probe evaluates without exposure (`x-experiment-probe` → getIdentityFlags), stale/failed refresh warnings, traffic input checks. `traffic.ts` (S6 item) pulled forward because doctor needed real traffic |

@@ -6,7 +6,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "bootstrap": "tsx src/bootstrap.ts",
-    "setup": "tsx src/setup.ts"
+    "setup": "tsx src/setup.ts",
+    "doctor": "tsx src/doctor.ts",
+    "traffic": "tsx src/traffic.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

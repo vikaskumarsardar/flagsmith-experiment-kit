@@ -57,6 +57,8 @@ Last updated: 2026-11-27 (S1: REST paths checked against the local instance's sw
 - ✅ Experiments also have: `pause/`, `complete/`, `rollout/` (PATCH), `exposures/` + `exposures/refresh/`, and `environments/<envKey>/experiments/results/`
 - ✅ SDK events endpoint exists: `POST /api/v1/events/`
 - ✅ (real calls) `GET /health/liveness/` → 200 when up. List endpoints are paginated `{count,next,previous,results}`. `projects/?organisation=<id>` and `environments/?project=<id>` filters work. An org API key only sees its own org. An invalid Api-Key returns 401
+- ✅ `results/refresh/` more than once per 5 min → **429** `{"detail":"…Expected available in 300 seconds."}` (fixtures/results-refresh-429.json). `exposures/` → `{exposures:{as_of, payload:{timeseries:{points[{new_identities}]}, excluded_identities}}}`. `warehouse-connections/<id>/events/` → `{events:["$flag_exposure", …], is_truncated}`
+- ✅ Node `getIdentityFlags(id).getFlag(name)` evaluates with variant info and **no exposure**
 - ✅ Experiment create → `status:"created"`. After `start/` → `"running"` (fixtures/experiment-*.json)
 - ✅ Results shape (fixtures/results.json): `results.payload.metrics[].variants.<key>.{n,sum,sum_squares}`, `metrics[].inference.<variantKey>.{lift,ci_low,ci_high,chance_to_win}` (null when there's too little data), `payload.srm_p_value`, `payload.exposures_timeseries.points[].new_identities`, `results.is_final`, `results.as_of`. Refresh with `POST .../results/refresh/` → HTTP 202, ready in a few seconds. Warehouse connections expose `total_events_received`
 - ✅ The experiment body needs `feature_state_value:{type:"string", value:"control"}` exactly. `type:"unicode"` is rejected
