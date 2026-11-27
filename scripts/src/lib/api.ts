@@ -20,7 +20,6 @@ export class Api {
   }
   get = <T = any>(p: string) => this.req<T>('GET', p);
   post = <T = any>(p: string, b?: unknown) => this.req<T>('POST', p, b ?? {});
-  patch = <T = any>(p: string, b: unknown) => this.req<T>('PATCH', p, b);
 
   /** GET a list endpoint, following `next` links for paginated responses. */
   async getAll<T = any>(path: string): Promise<T[]> {

@@ -10,11 +10,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@flagsmith/nodejs": "^9.5.0",
+    "@tailwindcss/turbopack": "4.3.3",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "server-only": "^0.0.1",
-    "@tailwindcss/turbopack": "4.3.3",
     "tailwindcss": "4.3.3"
   },
   "devDependencies": {
