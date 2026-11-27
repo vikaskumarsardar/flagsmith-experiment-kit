@@ -6,6 +6,7 @@
 #
 # Safe: it runs in a temporary copy under its own Docker Compose project, so your own
 # stack's data is never touched. It needs ports 8000 and 3000 free (`docker compose stop` first).
+# Works on Linux and macOS (bash 3.2+, lsof or ss, curl, node, docker).
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 TMP=$(mktemp -d)
@@ -18,21 +19,31 @@ bad()  { FAIL=$((FAIL+1)); FAILED+=("$1: $2"); echo "  ✘ $1: $2"; }
 check(){ local name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name" "failed: $*"; fi; }
 strip(){ sed 's/\x1b\[[0-9;]*m//g'; }
 api()  { curl -s -H "Authorization: Api-Key $FLAGSMITH_ORG_API_KEY" -H 'Content-Type: application/json' "$@"; }
-port_pid(){ ss -ltnp 2>/dev/null | grep ":$1 " | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2; }
-app_stop(){ local p; p=$(port_pid 3000); [ -n "$p" ] && kill "$p"; sleep 1; }
+# PID listening on a port: ss on Linux, lsof on macOS (no ss there).
+port_pid(){ if command -v ss >/dev/null; then ss -ltnp 2>/dev/null | grep ":$1 " | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2
+  else lsof -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -1; fi; }
+# Anything accepting connections (also root-owned docker-proxy, which lsof can't see as a normal user).
+port_in_use(){ (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# Kill every process started from the temp copy (next, npm run dev…), then anything still on :3000.
+# (Next renames its server process to "next-server", so also kill whatever holds :3000, and wait until it's free.)
+app_stop(){ pkill -f "$R/" 2>/dev/null; local p; p=$(port_pid 3000); [ -n "$p" ] && kill "$p" 2>/dev/null
+  for _ in $(seq 1 20); do port_in_use 3000 || return 0; sleep 0.5; done; echo "  (warning: port 3000 still busy)"; }
+set_weight(){ sed "s/weight: $1 }/weight: $2 }/" experiment.config.ts > "$TMP/cfg.new" && mv "$TMP/cfg.new" experiment.config.ts; }
 app_start(){ app_stop; (cd "$R/app" && env "$@" nohup npx next start -p 3000 > "$TMP/app.log" 2>&1 &)
   for _ in $(seq 1 30); do curl -s -o /dev/null -I localhost:3000 && return 0; sleep 1; done; return 1; }
 visit(){ curl -s -c "$1" -b "$1" localhost:3000/ | grep -oE 'data-variant="[a-z]+"' | head -1 | cut -d'"' -f2; }
 doctor_json(){ npm run -s doctor -- --json --no-probe 2>/dev/null; }
 exposures(){ node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const j=JSON.parse(d);console.log(Object.values(j.results.variants).reduce((t,v)=>t+v.exposures,0))})'; }
 cleanup(){ app_stop; (cd "$R" 2>/dev/null && docker compose down -v >/dev/null 2>&1); rm -rf "$TMP"; }
-trap cleanup EXIT
 
+command -v lsof >/dev/null || command -v ss >/dev/null || { echo "Needs lsof or ss."; rm -rf "$TMP"; exit 2; }
 for port in 8000 3000; do
-  if ss -ltn 2>/dev/null | grep -q ":$port "; then
-    echo "Port $port is in use. Stop your stack first (docker compose stop; stop npm run dev)."; exit 2
+  if port_in_use $port; then
+    echo "Port $port is in use. Stop your stack first (docker compose stop; stop npm run dev)."; rm -rf "$TMP"; exit 2
   fi
 done
+# Only now: from here on, anything on :3000 is ours to stop.
+trap cleanup EXIT
 
 echo "== 1. Fresh copy → install → bootstrap → setup → production build"
 (cd "$ROOT" && git ls-files -co --exclude-standard -z | tar --null -T - -cf -) | (mkdir -p "$R" && cd "$R" && tar -xf -)
@@ -105,10 +116,10 @@ for _ in $(seq 1 40); do curl -s -o /dev/null localhost:8000/health/liveness/ &&
 
 echo "== 8. Config validation + drift"
 cp experiment.config.ts "$TMP/cfg"
-sed -i 's/weight: 50 }/weight: 30 }/' experiment.config.ts
+set_weight 50 30
 npm run -s setup > "$TMP/s8" 2>&1; rc=$?
 [ $rc = 2 ] && strip < "$TMP/s8" | grep -q "outcome 50% vs config 30%" && ok "drift detected, exit 2" || bad "drift" "exit=$rc"
-sed -i 's/weight: 30 }/weight: 120 }/' experiment.config.ts
+set_weight 30 120
 npm run -s setup 2>&1 | strip | grep -q "must stay below 100" && ok "invalid weights rejected" || bad "validation" "not rejected"
 cp "$TMP/cfg" experiment.config.ts
 npm run -s traffic -- --rate outcome=14 2>&1 | grep -q "between 0 and 1" && ok "traffic rejects a bad --rate" || bad "traffic args" "accepted"
@@ -123,5 +134,5 @@ for _ in $(seq 1 60); do curl -s -o /dev/null -I localhost:3000 && break; sleep 
 curl -s -H 'x-experiment-probe: 1' -H 'Cookie: fs_uid=dev-check' localhost:3000/ | grep -q data-variant && ok "next dev renders the experiment" || bad "next dev" "no variant"
 
 echo; echo "==== $PASS passed, $FAIL failed"
-for f in "${FAILED[@]}"; do echo "  ✘ $f"; done
+for f in ${FAILED[@]+"${FAILED[@]}"}; do echo "  ✘ $f"; done
 [ $FAIL = 0 ]

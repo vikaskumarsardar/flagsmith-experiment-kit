@@ -63,7 +63,7 @@ export async function getCtaAssignment(userId: string, opts: { recordExposure?: 
       enrolled: true,
     };
   } catch (e) {
-    return controlAssignment((e as Error).message.slice(0, 120));
+    return controlAssignment(String((e as Error)?.message ?? e).slice(0, 120));
   }
 }
 
@@ -73,7 +73,7 @@ export function trackConversion(userId: string): boolean {
     client().trackEvent(experiment.metric.event, { identifier: userId });
     return true;
   } catch (e) {
-    console.error('[experiment] trackEvent failed:', (e as Error).message);
+    console.error('[experiment] trackEvent failed:', (e as Error)?.message ?? e);
     return false;
   }
 }

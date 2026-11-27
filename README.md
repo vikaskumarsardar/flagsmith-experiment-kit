@@ -183,8 +183,8 @@ npm test                    # unit tests for the statistics (SRM χ², sample si
 npm run test:integration    # end-to-end, about 8 min (waits once for Flagsmith's 5-minute results refresh)
 ```
 
-The integration test copies the repo into a temporary folder and runs the whole kit under its own Docker Compose project, so it never touches your stack's data. Stop your stack first (`docker compose stop`), because it needs ports 8000 and 3000.
-It covers 35 checks:
+The integration test copies the repo into a temporary folder and runs the whole kit under its own Docker Compose project, so it never touches your stack's data. Stop your stack first (`docker compose stop`), because it needs ports 8000 and 3000. Works on Linux and macOS.
+It covers 34 checks:
 - fresh install → bootstrap → setup → production build
 - running bootstrap and setup again
 - sticky variants, cookie and HEAD handling, `/api/convert` rules
