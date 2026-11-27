@@ -31,7 +31,8 @@ Last updated: 2026-11-27 (S1: REST paths checked against the local instance's sw
 - ✅ Warehouse: Environment Settings → Warehouse → **Flagsmith database** → Enable. This needs Postgres and is meant "only for trying out experimentation".
 - ✅ Each environment needs one warehouse connection before an experiment can be created.
 - ✅ Events older than 10 days or more than 24 hours in the future are rejected; batches over 2 MiB are rejected.
-- ⚠️ Events URL: one doc says `http://localhost:8000/api/` (agent prompt), another says `http://localhost:8000/api/v1/events/` (self-hosting page). **Check in Sprint 2.**
+- ✅ **Events URL (S2, tested):** both SDKs post to `${eventsApiUrl}v1/events` with **no trailing slash**, but self-hosted 2.295.2 only routes `/api/v1/events/` and returns 404 without it. **Workaround:** `eventsApiUrl = "http://localhost:8000/api/v1/events/?_="` (see `scripts/src/lib/events-url.ts`). Worth reporting upstream.
+- ✅ Events body: `{"events":[...]}`, header `X-Environment-Key` (the server key works). `timestamp` must be an integer (the SDK handles this).
 
 ## Experiment model (create-an-experiment, create-metrics, analyse-an-experiment)
 - ✅ The flag must be **multivariate**. The current value is control. Only one active experiment per flag.
@@ -50,12 +51,14 @@ Last updated: 2026-11-27 (S1: REST paths checked against the local instance's sw
 - ✅ (local swagger.json, tested 2026-11-27) `POST auth/users/` {email,password,first_name,last_name} → signup · `POST auth/login/` {email,password} → `{key}`, used as `Authorization: Token <key>`
 - ✅ `POST organisations/` {name} · `POST projects/` {name, organisation} (**no environments are auto-created**) · `POST environments/` {name, project} → `api_key` = client key
 - ✅ `POST organisations/<id>/master-api-keys/` {name, is_admin:true} → `key` (org API key) · `POST environments/<envKey>/api-keys/` {name} → `key` starting with `ser.`
-- ✅ `POST environments/<envKey>/warehouse-connections/` {warehouse_type:"flagsmith", name} → status `created`. After `.../test-warehouse-connection/` → `pending_connection`
+- ✅ **"Flagsmith database" warehouse = `POST environments/<envKey>/warehouse-connections/` {warehouse_type:"postgres", name, config:{"source":"flagsmith_database"}}** → status `connected` immediately. (`warehouse_type:"flagsmith"` is a different thing: it stays `pending_connection`, and `/events/` answers 404 "This environment does not store events in Flagsmith". Source: upstream api/experimentation/warehouses/postgres.py `is_flagsmith_database_config`)
 - ✅ Features: `POST projects/<pid>/features/` (ListFeature: name, type STANDARD|MULTIVARIATE, initial_value, default_enabled, multivariate_options) · options: `POST projects/<pid>/features/<fid>/mv-options/` {feature, type:"unicode", string_value, key, default_percentage_allocation}
 - ✅ Experiments also have: `pause/`, `complete/`, `rollout/` (PATCH), `exposures/` + `exposures/refresh/`, and `environments/<envKey>/experiments/results/`
 - ✅ SDK events endpoint exists: `POST /api/v1/events/`
 - ✅ (real calls) `GET /health/liveness/` → 200 when up. List endpoints are paginated `{count,next,previous,results}`. `projects/?organisation=<id>` and `environments/?project=<id>` filters work. An org API key only sees its own org. An invalid Api-Key returns 401
-- ⚠️ Response schemas (experiment status values, results JSON shape): unknown. Capture real responses into `fixtures/` before writing parsers.
+- ✅ Experiment create → `status:"created"`. After `start/` → `"running"` (fixtures/experiment-*.json)
+- ✅ Results shape (fixtures/results.json): `results.payload.metrics[].variants.<key>.{n,sum,sum_squares}`, `metrics[].inference.<variantKey>.{lift,ci_low,ci_high,chance_to_win}` (null when there's too little data), `payload.srm_p_value`, `payload.exposures_timeseries.points[].new_identities`, `results.is_final`, `results.as_of`. Refresh with `POST .../results/refresh/` → HTTP 202, ready in a few seconds. Warehouse connections expose `total_events_received`
+- ✅ The experiment body needs `feature_state_value:{type:"string", value:"control"}` exactly. `type:"unicode"` is rejected
 
 ## JS SDKs (docs.flagsmith.com/experimentation/run-an-experiment, clients/javascript, nextjs-and-ssr)
 - ✅ Client/React: `@flagsmith/flagsmith@^12.4.0`. Node: `@flagsmith/nodejs@^9.1.0` (the old `flagsmith-nodejs` package can't run experiments).
@@ -64,7 +67,8 @@ Last updated: 2026-11-27 (S1: REST paths checked against the local instance's sw
 - ✅ React: `FlagsmithProvider`, `useExperiment` from `@flagsmith/flagsmith/react`. SSR: `@flagsmith/flagsmith/isomorphic`, `createFlagsmithInstance()`, `getState()`/`setState()`, and `serverState` prop.
 - ✅ Node: `import { Flagsmith } from '@flagsmith/nodejs'`; `new Flagsmith({ environmentKey, enableEvents: true, apiUrl, eventProcessorConfig: { eventsApiUrl } })`; `await getExperimentFlag(flag, identifier)`; `trackEvent(name, {identifier, value})`; `await close()` flushes.
 - ✅ Returned flag has `.value` and `.variant`. Exposures are deduplicated per identity.
-- ⚠️ The JS API reference table does not list `getExperimentFlag`, `trackEvent`, `enableEvents` or `flushEvents`. **Confirm in the installed package's `.d.ts`** (Sprint 2).
+- ✅ (Node `.d.ts`, 9.5.0) `getExperimentFlag(name, identifier, traits?) → Promise<Flag>`, `trackEvent(event, {identifier?, value?, traits?, metadata?})` (event names can't start with `$`), `trackExposureEvent(name, {identifier, ...})`, `flushEvents()`, `close(timeoutMs?)`. The returned Flag has `variant?` and `experiment?.inExperiment` (being bucketed into a variant doesn't mean being enrolled). **The SDK logs and swallows send errors**, so verify on the server.
+- ✅ (run, S2) 400 sequential identities gave an exact 200/200 split at a 50% allocation.
 - ✅ Server-side SDKs need the **server-side** environment key. Never ship it to the browser.
 
 ## CLI (docs.flagsmith.com/integrating-with-flagsmith/CLI)

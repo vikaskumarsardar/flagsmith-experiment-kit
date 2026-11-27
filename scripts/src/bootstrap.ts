@@ -89,15 +89,30 @@ If this admin already exists, put its password in .env as ADMIN_PASSWORD.`);
     log('created server-side key');
   } else log('server-side key already in .env');
 
-  // 7. Warehouse: "Flagsmith database" stores SDK events in Postgres
+  // 7. Warehouse: "Flagsmith database" stores SDK events in Flagsmith's own Postgres.
+  //    It's a `postgres` connection whose config is exactly {"source":"flagsmith_database"}
+  //    (upstream: api/experimentation/warehouses/postgres.py → is_flagsmith_database_config).
   const whPath = `environments/${environment.api_key}/warehouse-connections/`;
-  const conns = await admin.getAll(whPath);
-  let wh = conns.find((c) => c.warehouse_type === 'flagsmith');
-  if (!wh && conns.length) {
-    throw new Error(`This environment already has a "${conns[0].warehouse_type}" warehouse. Remove it or use a fresh environment.`);
+  const FLAGSMITH_DB = { source: 'flagsmith_database' };
+  const isFlagsmithDb = (c: any) => c.warehouse_type === 'postgres' && c.config?.source === FLAGSMITH_DB.source;
+  let conns = await admin.getAll(whPath);
+  // An earlier version of this script created a `flagsmith`-type connection, which can't
+  // store events on self-hosted installs. Replace it.
+  for (const legacy of conns.filter((c) => c.warehouse_type === 'flagsmith')) {
+    await admin.req('DELETE', `${whPath}${legacy.id}/`);
+    log(`removed legacy "${legacy.warehouse_type}" warehouse #${legacy.id}`);
   }
-  wh ??= await admin.post(whPath, { warehouse_type: 'flagsmith', name: 'Flagsmith database' });
-  if (wh.status === 'created') wh = await admin.post(`${whPath}${wh.id}/test-warehouse-connection/`);
+  conns = conns.filter((c) => c.warehouse_type !== 'flagsmith');
+  let wh = conns.find(isFlagsmithDb);
+  if (!wh && conns.length) {
+    throw new Error(`This environment already has a "${conns[0].warehouse_type}" warehouse ("${conns[0].name}"). Remove it in the dashboard or use a fresh environment.`);
+  }
+  wh ??= await admin.post(whPath, { warehouse_type: 'postgres', name: 'Flagsmith database', config: FLAGSMITH_DB });
+  for (let i = 0; wh.status !== 'connected' && i < 10; i++) {
+    wh = await admin.post(`${whPath}${wh.id}/test-warehouse-connection/`);
+    if (wh.status !== 'connected') await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (wh.status !== 'connected') throw new Error(`Warehouse is "${wh.status}": ${wh.status_detail ?? 'no detail'}`);
   log(`warehouse "${wh.name}" (${wh.warehouse_type}, status: ${wh.status})`);
 
   writeEnv({

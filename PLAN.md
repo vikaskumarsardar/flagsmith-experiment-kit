@@ -46,11 +46,11 @@ gives you:
 - **Gate:** `curl -H "Authorization: Api-Key $KEY" localhost:8000/api/v1/environments/$ENV/warehouse-connections/` shows a connection
 
 ### S2 — SPIKE: prove the experiment loop (Fri 27 night, about 3h) ⚠️ biggest risk
-- [ ] Create a multivariate flag `cta_copy` with control and variant (UI or API; record which way worked)
-- [ ] Create the metric and experiment with the FACTS.md REST bodies, then start it
-- [ ] `scripts/spike.ts`: `@flagsmith/nodejs`, 50 identities, `getExperimentFlag` + `trackEvent` for some of them, `close()`
-- [ ] Check the events URL (the ⚠️ in FACTS.md) and the SDK method names in the `.d.ts` files
-- [ ] Refresh results and save the JSON to `fixtures/results.json`
+- [x] Create a multivariate flag `cta_copy` with control and variant (UI or API; record which way worked)
+- [x] Create the metric and experiment with the FACTS.md REST bodies, then start it
+- [x] `scripts/spike.ts`: `@flagsmith/nodejs`, up to 400 identities (default 400), `getExperimentFlag` + `trackEvent` for some of them, `close()`
+- [x] Check the events URL (the ⚠️ in FACTS.md) and the SDK method names in the `.d.ts` files
+- [x] Refresh results and save the JSON to `fixtures/results.json`
 - **Gate:** the results endpoint shows **exposures > 0 for both variations** and conversions > 0
 - **If it fails:** debug for at most 2h, then ask on the Flagsmith Discord. **Fallback:** Flagsmith Cloud for experiments plus self-hosting for the flags only (weaker for Track 03)
 
@@ -101,3 +101,4 @@ gives you:
 | 2026-11-27 | Plan | FACTS.md + PLAN.md written. Docker 29.2 OK, 22 GB free |
 | 2026-11-27 | S0 ✅ | npm install OK (@flagsmith/nodejs 9.5.0, tsx, ts5); `npm run typecheck` passes |
 | 2026-11-27 | S1 ✅ | Flagsmith 2.295.2 pinned. `npm run bootstrap` works on a wiped instance (`down -v`) and reruns cleanly. Gate: warehouse-connections lists the `flagsmith` connection (status created → pending_connection) |
+| 2026-11-27 | S2 ✅ | Fresh instance → flag + metric + experiment via REST → 400 SDK identities. Gate: results `control n=200 conv=34`, `variant n=200 conv=75`, lift +121%, CI [0.42, 1.99], chance_to_win 0.9987. Fixed: warehouse must be `postgres`+`{source:flagsmith_database}`. Found an SDK/server trailing-slash mismatch on events and worked around it |
