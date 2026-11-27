@@ -5,13 +5,15 @@
   "description": "Self-hosted Flagsmith + Next.js A/B testing starter: setup, doctor and traffic tools included.",
   "license": "MIT",
   "workspaces": [
-    "scripts"
+    "scripts",
+    "app"
   ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "bootstrap": "npm run -s bootstrap -w @kit/scripts"
+    "bootstrap": "npm run -s bootstrap -w @kit/scripts",
+    "dev": "npm run dev -w @kit/app"
   }
 }

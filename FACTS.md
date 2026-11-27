@@ -38,7 +38,7 @@ Last updated: 2026-11-27 (S1: REST paths checked against the local instance's sw
 - ✅ The flag must be **multivariate**. The current value is control. Only one active experiment per flag.
 - ✅ Bucketing is deterministic per identity key. Weights sum to 100.
 - ✅ While running, the flag and variations are locked. Ending is final (no restart) and freezes results.
-- ✅ Metric aggregations: occurrence, count, sum, mean. The event name is case-sensitive; unmatched events are silently ignored.
+- ✅ Metric aggregations: occurrence, count, sum, mean. (S2/S3 results: with `occurrence`, `sum == sum_squares`, so it counts each identity 0/1 and repeat clicks don't inflate it.) The event name is case-sensitive; unmatched events are silently ignored.
 - ✅ Results: refresh at most once per 5 minutes. Shows Exposures, Delta, 95% credible interval, Win probability. A banner appears at 95%.
 
 ## REST (from the "set up with a coding agent" prompt; base `http://localhost:8000/api/v1/`)
@@ -53,6 +53,7 @@ Last updated: 2026-11-27 (S1: REST paths checked against the local instance's sw
 - ✅ `POST organisations/<id>/master-api-keys/` {name, is_admin:true} → `key` (org API key) · `POST environments/<envKey>/api-keys/` {name} → `key` starting with `ser.`
 - ✅ **"Flagsmith database" warehouse = `POST environments/<envKey>/warehouse-connections/` {warehouse_type:"postgres", name, config:{"source":"flagsmith_database"}}** → status `connected` immediately. (`warehouse_type:"flagsmith"` is a different thing: it stays `pending_connection`, and `/events/` answers 404 "This environment does not store events in Flagsmith". Source: upstream api/experimentation/warehouses/postgres.py `is_flagsmith_database_config`)
 - ✅ Features: `POST projects/<pid>/features/` (ListFeature: name, type STANDARD|MULTIVARIATE, initial_value, default_enabled, multivariate_options) · options: `POST projects/<pid>/features/<fid>/mv-options/` {feature, type:"unicode", string_value, key, default_percentage_allocation}
+- ✅ (S3, tested) **Kill switch = `POST experiments/<id>/pause/`**: everyone gets control and `inExperiment=false`. `start/` again resumes with the same assignments. Disabling the environment feature state during a running experiment does NOT change what enrolled users see
 - ✅ Experiments also have: `pause/`, `complete/`, `rollout/` (PATCH), `exposures/` + `exposures/refresh/`, and `environments/<envKey>/experiments/results/`
 - ✅ SDK events endpoint exists: `POST /api/v1/events/`
 - ✅ (real calls) `GET /health/liveness/` → 200 when up. List endpoints are paginated `{count,next,previous,results}`. `projects/?organisation=<id>` and `environments/?project=<id>` filters work. An org API key only sees its own org. An invalid Api-Key returns 401
@@ -76,3 +77,10 @@ Last updated: 2026-11-27 (S1: REST paths checked against the local instance's sw
 - ✅ `flagsmith init`, `flag list`, `flag enable`, `evaluate --identity`, `api <path>`. Env vars: `FLAGSMITH_API_KEY`, `FLAGSMITH_API_URL`/`--api-url`.
 - ⚠️ `feature create`, `feature variant add --key --weight`, `feature get --json`: these appear only in the agent prompt. Check with `flagsmith --help`.
 - ✅ The MCP server **can't start experiments**, so don't build on it.
+
+## Next.js 16 (node_modules/next/dist/docs, read 2026-11-27)
+- ✅ `middleware.ts` is deprecated and renamed to **`proxy.ts`**, exporting `proxy(request)` or a default export. It runs on the Node runtime by default.
+- ✅ To pass a cookie set in the proxy to the same request's render: `request.cookies.set(...)` + `NextResponse.next({ request: { headers: request.headers } })`.
+- ✅ `cookies()` is async. It's read-only in Server Components; setting cookies only works in Route Handlers or Server Functions.
+- ✅ Root `.env` from a subfolder app: `loadEnvConfig(root, dev, undefined, /*forceReload*/ true)` in next.config.ts. Without forceReload the cached app-dir env wins. `turbopack.root` lets the app import files from outside app/.
+- ✅ Node SDK `eventProcessorConfig` options: `eventsApiUrl`, `maxBuffer` (1000), `flushInterval` (10000 ms), `requestTimeoutMs` (3000).

@@ -1,6 +1,6 @@
 import { Flagsmith } from '@flagsmith/nodejs';
 import { apiUrl, env } from './env.js';
-import { selfHostedEventsUrl } from './events-url.js';
+import { selfHostedEventsUrl } from '../../../shared/self-hosted.js';
 
 /**
  * Node SDK client for self-hosted Flagsmith with experiment events on.

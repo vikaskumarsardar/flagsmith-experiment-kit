@@ -55,9 +55,9 @@ gives you:
 - **If it fails:** debug for at most 2h, then ask on the Flagsmith Discord. **Fallback:** Flagsmith Cloud for experiments plus self-hosting for the flags only (weaker for Track 03)
 
 ### S3 — Next.js demo app (Sat 28 morning, about 3h)
-- [ ] `app/`: a pricing page. Middleware sets a stable `fs_uid` cookie
-- [ ] Server: read the variation. Client: `FlagsmithProvider` + `useExperiment`; CTA click → `trackEvent('signup_clicked')`
-- [ ] `defaultFlags` / fallback: the page still renders control if Flagsmith is down
+- [x] `app/`: a pricing page. `proxy.ts` (Next 16's renamed middleware) sets a stable `fs_uid` cookie
+- [x] Server: read the variation with `getExperimentFlag` (exposure recorded server-side, so no flicker and no client key). CTA click → `POST /api/convert` → `trackEvent('signup_clicked')` with the same id
+- [x] `defaultFlags` / fallback: the page still renders control if Flagsmith is down
 - **Gate:** two browsers (normal + incognito) can show different CTAs. Reloading keeps the same one. A click adds a conversion in the results after refresh
 
 ### S4 — `npm run setup` (Sat 28 midday, about 2.5h)
@@ -102,3 +102,4 @@ gives you:
 | 2026-11-27 | S0 ✅ | npm install OK (@flagsmith/nodejs 9.5.0, tsx, ts5); `npm run typecheck` passes |
 | 2026-11-27 | S1 ✅ | Flagsmith 2.295.2 pinned. `npm run bootstrap` works on a wiped instance (`down -v`) and reruns cleanly. Gate: warehouse-connections lists the `flagsmith` connection (status created → pending_connection) |
 | 2026-11-27 | S2 ✅ | Fresh instance → flag + metric + experiment via REST → 400 SDK identities. Gate: results `control n=200 conv=34`, `variant n=200 conv=75`, lift +121%, CI [0.42, 1.99], chance_to_win 0.9987. Fixed: warehouse must be `postgres`+`{source:flagsmith_database}`. Found an SDK/server trailing-slash mismatch on events and worked around it |
+| 2026-11-27 | S3 ✅ | 8 cookie jars → 5 control / 3 outcome, each sticky on reload. 3 clicks → results `control n=7 conv=1`, `outcome n=3 conv=2` (2 extra control exposures were readiness curls). `/api/convert` without a cookie → 400. If Flagsmith is down → control + fallback badge. After review fixes: users outside the rollout and disabled flags get control, `/api/convert` returns 503 on failure, the button shows errors, no ids are minted for HEAD/prefetch, and the badge is opt-in in production. Pausing the experiment = kill switch (verified). One commit for S3 (its items only work together) |

@@ -1,0 +1,70 @@
+import 'server-only';
+import { Flagsmith } from '@flagsmith/nodejs';
+import { experiment } from '../../experiment.config';
+import { selfHostedEventsUrl } from '../../shared/self-hosted';
+
+const apiUrl = process.env.FLAGSMITH_API_URL ?? 'http://localhost:8000/api/v1/';
+
+/** One SDK client per server process (kept on globalThis so dev hot-reload doesn't leak clients). */
+const g = globalThis as unknown as { __flagsmith?: Flagsmith };
+
+function client(): Flagsmith {
+  if (!process.env.FLAGSMITH_SERVER_KEY) {
+    throw new Error('FLAGSMITH_SERVER_KEY is missing. Run `npm run bootstrap` at the repo root.');
+  }
+  g.__flagsmith ??= new Flagsmith({
+    environmentKey: process.env.FLAGSMITH_SERVER_KEY,
+    apiUrl,
+    enableEvents: true, // needed for getExperimentFlag / trackEvent
+    // Flush every 2 s (default 10 s) so fewer events are lost when the server stops.
+    eventProcessorConfig: { eventsApiUrl: selfHostedEventsUrl(apiUrl), flushInterval: 2000 },
+    requestTimeoutSeconds: 2,
+  });
+  return g.__flagsmith;
+}
+
+export type Assignment = {
+  /** Text to render. */
+  value: string;
+  /** Variant key, e.g. "control" / "outcome". */
+  variant: string;
+  /** False when the user isn't in the experiment or Flagsmith couldn't be reached. */
+  enrolled: boolean;
+  /** Set when Flagsmith failed and we fell back to control. */
+  fallback?: string;
+};
+
+/**
+ * Which CTA copy should this user see? Calling it records an exposure for enrolled users
+ * (results count each identity once, however often it is exposed).
+ * Never throws. Control is rendered when Flagsmith is down, the flag is missing or disabled
+ * (kill switch), or the user is outside the experiment's rollout.
+ */
+export async function getCtaAssignment(userId: string): Promise<Assignment> {
+  const control: Assignment = { value: experiment.control.value, variant: experiment.control.key, enrolled: false };
+  try {
+    const flag = await client().getExperimentFlag(experiment.flag, userId);
+    if (!('variant' in flag) || flag.isDefault) return { ...control, fallback: 'flag not found' };
+    if (!flag.enabled) return { ...control, fallback: 'flag disabled' };
+    // Not enrolled users are still bucketed into a variant by the SDK; they must see control.
+    if (!flag.experiment?.inExperiment) return control;
+    return {
+      value: typeof flag.value === 'string' && flag.value ? flag.value : control.value,
+      variant: flag.variant ?? experiment.control.key,
+      enrolled: true,
+    };
+  } catch (e) {
+    return { ...control, fallback: (e as Error).message.slice(0, 120) };
+  }
+}
+
+/** Record the conversion for the same identity that was exposed. Returns false if it couldn't. */
+export function trackConversion(userId: string, value?: number): boolean {
+  try {
+    client().trackEvent(experiment.metric.event, { identifier: userId, value });
+    return true;
+  } catch (e) {
+    console.error('[experiment] trackEvent failed:', (e as Error).message);
+    return false;
+  }
+}
