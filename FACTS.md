@@ -5,7 +5,7 @@ Anything under ⚠️ UNVERIFIED must be checked first: against the running inst
 `swagger.json`, the installed package's `.d.ts` files, or a real request. Once checked,
 move it to ✅ with the source. If something isn't here, look it up and don't guess.
 
-Last updated: 2026-11-27
+Last updated: 2026-11-27 (S1: REST paths checked against the local instance's swagger.json and real calls)
 
 ---
 
@@ -47,7 +47,14 @@ Last updated: 2026-11-27
 - ✅ `POST environments/<envKey>/experiments/<id>/start/`
 - ✅ `GET environments/<envKey>/warehouse-connections/`
 - ✅ `POST environments/<envKey>/experiments/<id>/results/refresh/` then `GET .../results/`
-- ⚠️ REST paths for **creating a feature** and **multivariate options**: not found in the docs. Get them from local swagger.json.
+- ✅ (local swagger.json, tested 2026-11-27) `POST auth/users/` {email,password,first_name,last_name} → signup · `POST auth/login/` {email,password} → `{key}`, used as `Authorization: Token <key>`
+- ✅ `POST organisations/` {name} · `POST projects/` {name, organisation} (**no environments are auto-created**) · `POST environments/` {name, project} → `api_key` = client key
+- ✅ `POST organisations/<id>/master-api-keys/` {name, is_admin:true} → `key` (org API key) · `POST environments/<envKey>/api-keys/` {name} → `key` starting with `ser.`
+- ✅ `POST environments/<envKey>/warehouse-connections/` {warehouse_type:"flagsmith", name} → status `created`. After `.../test-warehouse-connection/` → `pending_connection`
+- ✅ Features: `POST projects/<pid>/features/` (ListFeature: name, type STANDARD|MULTIVARIATE, initial_value, default_enabled, multivariate_options) · options: `POST projects/<pid>/features/<fid>/mv-options/` {feature, type:"unicode", string_value, key, default_percentage_allocation}
+- ✅ Experiments also have: `pause/`, `complete/`, `rollout/` (PATCH), `exposures/` + `exposures/refresh/`, and `environments/<envKey>/experiments/results/`
+- ✅ SDK events endpoint exists: `POST /api/v1/events/`
+- ✅ (real calls) `GET /health/liveness/` → 200 when up. List endpoints are paginated `{count,next,previous,results}`. `projects/?organisation=<id>` and `environments/?project=<id>` filters work. An org API key only sees its own org. An invalid Api-Key returns 401
 - ⚠️ Response schemas (experiment status values, results JSON shape): unknown. Capture real responses into `fixtures/` before writing parsers.
 
 ## JS SDKs (docs.flagsmith.com/experimentation/run-an-experiment, clients/javascript, nextjs-and-ssr)

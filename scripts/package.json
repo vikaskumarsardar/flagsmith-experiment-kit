@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bootstrap": "tsx src/bootstrap.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

@@ -38,11 +38,11 @@ gives you:
 - **Gate:** `npm install` succeeds and `git status` is clean after the first commit
 
 ### S1 — Self-hosted Flagsmith running (Fri 27, about 1.5h)
-- [ ] Use the official `docker-compose.yml`, pinned to an image version (not `latest`), with secrets moved to `.env`
-- [ ] `docker compose up -d`, then create the admin through the dashboard (user does this in the browser)
-- [ ] Create a project and use the Development environment. Get the client key, server key and org API key into `.env`
-- [ ] Enable the warehouse: Environment Settings → Warehouse → Flagsmith database
-- [ ] Save `http://localhost:8000/api/v1/swagger.json` to `fixtures/swagger.json`, then fill in the ⚠️ REST paths in FACTS.md
+- [x] Use the official `docker-compose.yml`, pinned to an image version (not `latest`), with secrets moved to `.env`
+- [x] `docker compose up -d`, then create the admin. **Automated:** `npm run bootstrap` (signup → org → project → env → keys → warehouse)
+- [x] Create a project and use the Development environment. Get the client key, server key and org API key into `.env`
+- [x] Enable the warehouse: Environment Settings → Warehouse → Flagsmith database
+- [x] Save `http://localhost:8000/api/v1/swagger.json` to `fixtures/swagger.json`, then fill in the ⚠️ REST paths in FACTS.md
 - **Gate:** `curl -H "Authorization: Api-Key $KEY" localhost:8000/api/v1/environments/$ENV/warehouse-connections/` shows a connection
 
 ### S2 — SPIKE: prove the experiment loop (Fri 27 night, about 3h) ⚠️ biggest risk
@@ -100,3 +100,4 @@ gives you:
 |---|---|---|
 | 2026-11-27 | Plan | FACTS.md + PLAN.md written. Docker 29.2 OK, 22 GB free |
 | 2026-11-27 | S0 ✅ | npm install OK (@flagsmith/nodejs 9.5.0, tsx, ts5); `npm run typecheck` passes |
+| 2026-11-27 | S1 ✅ | Flagsmith 2.295.2 pinned. `npm run bootstrap` works on a wiped instance (`down -v`) and reruns cleanly. Gate: warehouse-connections lists the `flagsmith` connection (status created → pending_connection) |
