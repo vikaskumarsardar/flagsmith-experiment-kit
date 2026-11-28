@@ -86,3 +86,12 @@ Last updated: 2026-11-27 (S1: REST paths checked against the local instance's sw
 - ✅ `cookies()` is async. It's read-only in Server Components; setting cookies only works in Route Handlers or Server Functions.
 - ✅ Root `.env` from a subfolder app: `loadEnvConfig(root, dev, undefined, /*forceReload*/ true)` in next.config.ts. Without forceReload the cached app-dir env wins. `turbopack.root` lets the app import files from outside app/.
 - ✅ Node SDK `eventProcessorConfig` options: `eventsApiUrl`, `maxBuffer` (1000), `flushInterval` (10000 ms), `requestTimeoutMs` (3000).
+
+## Production event pipeline (GitHub repos + Docker Hub, read 2026-11-28; NOT run by this kit)
+- ✅ `Flagsmith/ingestion-server` and `Flagsmith/warehouse-delivery` are public and BSD-3-Clause, published to Docker Hub as **`flagsmith/events-ingestion-api`** (0.6.0) and **`flagsmith/warehouse-delivery`** (0.5.0), amd64 + arm64 (from their `publish-dockerhub.yml` and the Docker Hub tag list).
+- ✅ Ingestion server (README): `POST /v1/events` (**no trailing slash**, with `X-Environment-Key`), `GET /health`. `SINK=kafka` (default) or `SINK=clickhouse`. `DATABASE_URL` points at Flagsmith's Postgres and reads the `experimentation_environment_keys` view through a read-only role. ClickHouse defaults: database `flagsmith_exp`, table `events`, and the columns must match or it exits.
+- ✅ Warehouse delivery (README): reads Kafka topic `external_warehouse_events` (plus a retry topic you create yourself), needs the same `WAREHOUSE_CREDENTIALS_SECRET` as the API, and delivers to the customer's Postgres with `COPY` into `<schema>.events`.
+- ✅ So the SDKs' `v1/events` (no slash) targets the ingestion server. `/api/v1/events/` (with slash) is Flagsmith API's separate "Flagsmith database" endpoint.
+- ⚠️ External warehouse connections use the same `WarehouseConnection` schema as the local one (swagger.json), so the planner relies only on `warehouse_type`, `status` and `config`. No real external connection was captured.
+- ⚠️ A connected `warehouse_type: "flagsmith"` is assumed to be Cloud's managed warehouse (docs: "only available on Flagsmith Cloud"). Not observed on self-hosted.
+- ⚠️ Whether the ingestion server accepts server-side (`ser.`) keys is untested. The app uses the server key.

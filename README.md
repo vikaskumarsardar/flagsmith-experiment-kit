@@ -162,6 +162,34 @@ These came up while building it, and the kit works around them:
 
 ---
 
+## Going to production
+
+The kit runs everything locally with zero extra infrastructure. The same app, `setup` and `doctor` also work against a production Flagsmith. Only the event pipeline differs.
+
+| | Local (this kit's default) | Production |
+|---|---|---|
+| Where SDK events go | Flagsmith's own API → its Postgres ("Flagsmith database" warehouse) | Flagsmith's **ingestion server** → your warehouse |
+| Extra services | none | see the two paths below |
+| App setting | `FLAGSMITH_EVENTS_URL` empty | `FLAGSMITH_EVENTS_URL=<ingestion server base URL>` |
+
+Flagsmith publishes the production pieces as open-source services (BSD-3) with ready-made images on Docker Hub:
+
+- **Ingestion server**: [`flagsmith/events-ingestion-api`](https://hub.docker.com/r/flagsmith/events-ingestion-api) ([source](https://github.com/Flagsmith/ingestion-server)). It receives SDK events at `POST /v1/events` and reads environment keys from Flagsmith's Postgres through a read-only role.
+- **Warehouse delivery**: [`flagsmith/warehouse-delivery`](https://hub.docker.com/r/flagsmith/warehouse-delivery) ([source](https://github.com/Flagsmith/warehouse-delivery)). It moves events from Kafka into your own warehouse (Postgres, ClickHouse, Databricks).
+
+Two ways to wire them, as documented in those repos:
+1. **ClickHouse, no Kafka:** SDK → ingestion server (`SINK=clickhouse`) → ClickHouse.
+2. **Bring your own warehouse:** SDK → ingestion server (`SINK=kafka`) → Kafka → warehouse delivery → your Postgres / ClickHouse / Databricks.
+
+To point the kit at a production Flagsmith:
+- Set `FLAGSMITH_API_URL`, `FLAGSMITH_EVENTS_URL` and real secrets in `.env`, and set `SHOW_EXPERIMENT_BADGE=false`.
+- Connect the warehouse in Flagsmith (Environment Settings → Warehouse). **`npm run bootstrap` reuses any warehouse that is already connected** and only creates the local one when there is none.
+- `npm run setup` and `npm run doctor` then work unchanged. Doctor reports whichever warehouse is connected.
+
+*The kit tests the local path end to end. The production paths above come from Flagsmith's own repos and are not run by this kit's tests.*
+
+**Why the events-URL workaround exists:** the SDKs are built for the ingestion server, whose endpoint is `/v1/events` with no trailing slash. Flagsmith's API has a separate fallback endpoint for the "Flagsmith database" mode at `/api/v1/events/`, with a slash. The kit's default `eventsApiUrl` bridges the two (see `shared/self-hosted.ts`). With a real ingestion server you don't need it, and `FLAGSMITH_EVENTS_URL` bypasses it.
+
 ## Configuration
 
 | Variable | Set by | Purpose |
@@ -169,6 +197,7 @@ These came up while building it, and the kit works around them:
 | `POSTGRES_PASSWORD`, `DJANGO_SECRET_KEY`, `WAREHOUSE_CREDENTIALS_SECRET` | you | Flagsmith secrets. Change them from the defaults |
 | `ADMIN_EMAIL`, `ORGANISATION_NAME`, `PROJECT_NAME` | you | used by `bootstrap` |
 | `FLAGSMITH_API_URL` | default | `http://localhost:8000/api/v1/` |
+| `FLAGSMITH_EVENTS_URL` | production only | base URL of Flagsmith's ingestion server. Empty = events go to Flagsmith's own API |
 | `FLAGSMITH_ORG_API_KEY` | bootstrap | admin API (setup, doctor) |
 | `FLAGSMITH_ENVIRONMENT_KEY`, `FLAGSMITH_PROJECT_ID` | bootstrap | which environment/project |
 | `FLAGSMITH_SERVER_KEY` | bootstrap | server-side SDK key (never sent to the browser) |
@@ -183,13 +212,14 @@ npm test                    # unit tests for the statistics (SRM χ², sample si
 npm run test:integration    # end-to-end, about 8 min (waits once for Flagsmith's 5-minute results refresh)
 ```
 
-The integration test copies the repo into a temporary folder and runs the whole kit under its own Docker Compose project, so it never touches your stack's data. Stop your stack first (`docker compose stop`), because it needs ports 8000 and 3000. Works on Linux and macOS.
-It covers 34 checks:
+The integration test copies the repo into a temporary folder and runs the whole kit under its own Docker Compose project, so it never touches your stack's data. Stop your stack first (`docker compose stop`), because it needs port 8000. The test's app runs on port 3100, so your own `npm run dev` can keep running. Works on Linux and macOS.
+It covers 36 checks:
 - fresh install → bootstrap → setup → production build
 - running bootstrap and setup again
 - sticky variants, cookie and HEAD handling, `/api/convert` rules
 - 1,000 visitors → doctor all ✔, **exposures in Flagsmith equal real page visits exactly** (so doctor's probes add none)
 - doctor catching the unstable-id bug
+- `FLAGSMITH_EVENTS_URL` being honoured
 - the pause kill switch
 - Flagsmith going down (the app falls back to control) and recovering
 - config drift and validation
