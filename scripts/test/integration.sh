@@ -7,6 +7,8 @@
 #                                                               ingestion server → ClickHouse)
 #   TEST_WAREHOUSE=external-postgres npm run test:integration  (same checks on path 2: profile `kafka`, ingestion
 #                                                               server → Kafka → warehouse delivery → your Postgres)
+#   TEST_WAREHOUSE=external-clickhouse npm run test:integration (path 2 into your own ClickHouse: profile
+#                                                               `kafka-clickhouse`)
 #
 # Safe: it runs in a temporary copy under its own Docker Compose project, so your own
 # stack's data is never touched. It needs port 8000 free (`docker compose stop` first). The app runs
@@ -23,7 +25,8 @@ case "$MODE" in
   local) ;;
   clickhouse) export COMPOSE_PROFILES=clickhouse ;;
   external-postgres) export COMPOSE_PROFILES=kafka ;;
-  *) echo "TEST_WAREHOUSE must be local, clickhouse or external-postgres"; exit 2 ;;
+  external-clickhouse) export COMPOSE_PROFILES=kafka-clickhouse ;;
+  *) echo "TEST_WAREHOUSE must be local, clickhouse, external-postgres or external-clickhouse"; exit 2 ;;
 esac
 export APP_URL=http://localhost:$PORT   # read by traffic and doctor
 PASS=0; FAIL=0; FAILED=()
@@ -73,6 +76,10 @@ if [ "$MODE" = external-postgres ]; then   # the README's "Going to production �
   { for v in INGESTION_DB_PASSWORD DELIVERY_DB_PASSWORD WAREHOUSE_ADMIN_PASSWORD WAREHOUSE_DB_PASSWORD; do echo "$v=$(openssl rand -hex 12)"; done
     echo "EXPERIMENT_WAREHOUSE=external-postgres"; } >> .env
 fi
+if [ "$MODE" = external-clickhouse ]; then   # path 2 into your own ClickHouse
+  { for v in INGESTION_DB_PASSWORD DELIVERY_DB_PASSWORD WAREHOUSE_CH_ADMIN_PASSWORD WAREHOUSE_CH_PASSWORD; do echo "$v=$(openssl rand -hex 12)"; done
+    echo "EXPERIMENT_WAREHOUSE=external-clickhouse"; } >> .env
+fi
 if [ "$MODE" != local ]; then
   sed "s|^FLAGSMITH_EVENTS_URL=.*|FLAGSMITH_EVENTS_URL=http://localhost:8080/|" .env > "$TMP/env" && mv "$TMP/env" .env
 fi
@@ -82,6 +89,7 @@ warehouse_exposures(){
   case "$MODE" in
     clickhouse) docker compose exec -T clickhouse clickhouse-client --user flagsmith --password "$CLICKHOUSE_PASSWORD" --query "$q" ;;
     external-postgres) docker compose exec -T warehouse-db psql -U postgres -d warehouse -Atc "$q" ;;
+    external-clickhouse) docker compose exec -T warehouse-clickhouse clickhouse-client --user admin --password "$WAREHOUSE_CH_ADMIN_PASSWORD" --query "$q" ;;
   esac; }
 check "compose up" docker compose up -d
 check "npm install" npm install
@@ -95,7 +103,7 @@ echo "== 2. Idempotency"
 npm run -s bootstrap > "$TMP/b2" 2>&1 && grep -q "already in .env" "$TMP/b2" && ! grep -q "created" "$TMP/b2" && ok "bootstrap rerun creates nothing" || bad "bootstrap rerun" "$(grep -E 'created|✗' "$TMP/b2")"
 npm run -s setup 2>&1 | strip | grep -q "Nothing to do" && ok "setup rerun: nothing to do" || bad "setup rerun" "changes planned"
 
-if [ "$MODE" = external-postgres ]; then
+if [ "$MODE" = external-postgres ] || [ "$MODE" = external-clickhouse ]; then
   echo "== 2b. A broken warehouse password is repaired by re-running bootstrap"
   WH=localhost:8000/api/v1/environments/$FLAGSMITH_ENVIRONMENT_KEY/warehouse-connections
   WID=$(api "$WH/" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d)[0].id))')
@@ -104,7 +112,7 @@ if [ "$MODE" = external-postgres ]; then
   [ "$ST" = errored ] && ok "a wrong warehouse password is detected (status errored)" || bad "broken password" "status=$ST"
   npm run -s bootstrap > "$TMP/b3" 2>&1
   grep -q "updated the warehouse connection" "$TMP/b3" && grep -q "status: connected" "$TMP/b3" \
-    && ok "bootstrap re-run pushes WAREHOUSE_DB_* and reconnects" || bad "warehouse repair" "$(tail -2 "$TMP/b3")"
+    && ok "bootstrap re-run pushes the warehouse settings from .env and reconnects" || bad "warehouse repair" "$(tail -2 "$TMP/b3")"
 fi
 
 echo "== 3. App behaviour"
