@@ -57,7 +57,7 @@ function planLocal(conns: WarehouseConnection[]): WarehousePlan {
     return {
       action: 'error',
       message: `This environment uses the ClickHouse pipeline ("${managed.name}", ${managed.status}). `
-        + 'Set EXPERIMENT_WAREHOUSE=clickhouse in .env and run `docker compose --profile clickhouse up -d` (README → Going to production → Path 1).',
+        + 'Set EXPERIMENT_WAREHOUSE=clickhouse in .env and run `docker compose --profile clickhouse up -d` (docs/PRODUCTION.md → Path 1).',
     };
   }
   const own = conns.find(isExternalPostgres);
@@ -65,7 +65,7 @@ function planLocal(conns: WarehouseConnection[]): WarehousePlan {
     return {
       action: 'error',
       message: `This environment uses your own Postgres warehouse ("${own.name}", ${own.status}). `
-        + 'Set EXPERIMENT_WAREHOUSE=external-postgres in .env and run `docker compose --profile kafka up -d` (README → Going to production → Path 2).',
+        + 'Set EXPERIMENT_WAREHOUSE=external-postgres in .env and run `docker compose --profile kafka up -d` (docs/PRODUCTION.md → Path 2).',
     };
   }
   // 3. Not connected yet but not failed: use it, and bootstrap tests the connection.
@@ -77,7 +77,7 @@ function planLocal(conns: WarehouseConnection[]): WarehousePlan {
   if (conns.length) {
     const c = conns[0];
     const kitHint = isExternalClickHouse(c)
-      ? ' If you set it up with the kit\'s ClickHouse pipeline, set EXPERIMENT_WAREHOUSE=external-clickhouse and run `docker compose --profile kafka-clickhouse up -d`; re-running bootstrap then repairs it.'
+      ? ' If you set it up with the kit\'s ClickHouse pipeline, set EXPERIMENT_WAREHOUSE=external-clickhouse and run `docker compose --profile kafka-clickhouse up -d` (docs/PRODUCTION.md); re-running bootstrap then repairs it.'
       : '';
     return {
       action: 'error',

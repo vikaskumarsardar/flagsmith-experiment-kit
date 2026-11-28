@@ -11,7 +11,7 @@
 #                                                               `kafka-clickhouse`)
 #   TEST_INFRA=managed TEST_WAREHOUSE=…   (any mode, with every bundled database, Kafka and warehouse container
 #                                          switched off (LOCAL_*=0) and replaced by stand-in "managed" services
-#                                          under other names: scripts/test/managed-infra.yml)
+#                                          under other names: scripts/test/managed-infra.yml, docs/PRODUCTION.md)
 #
 # Safe: it runs in a temporary copy under its own Docker Compose project, so your own
 # stack's data is never touched. It needs port 8000 free (`docker compose stop` first). The app runs
@@ -27,7 +27,7 @@ MODE=${TEST_WAREHOUSE:-local}
 INFRA=${TEST_INFRA:-bundled}
 case "$INFRA" in
   bundled) ;;
-  managed) export COMPOSE_FILE=docker-compose.yml:scripts/test/managed-infra.yml ;;
+  managed) export COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml:scripts/test/managed-infra.yml ;;
   *) echo "TEST_INFRA must be bundled or managed"; exit 2 ;;
 esac
 case "$MODE" in
@@ -89,14 +89,15 @@ if [ "$MODE" = external-clickhouse ]; then   # path 2 into your own ClickHouse
   { for v in INGESTION_DB_PASSWORD DELIVERY_DB_PASSWORD WAREHOUSE_CH_ADMIN_PASSWORD WAREHOUSE_CH_PASSWORD; do echo "$v=$(openssl rand -hex 12)"; done
     echo "EXPERIMENT_WAREHOUSE=external-clickhouse"; } >> .env
 fi
-if [ "$MODE" != local ]; then
+if [ "$MODE" != local ]; then   # docs/PRODUCTION.md: opt in to docker-compose.production.yml, events to the ingestion server
   sed "s|^FLAGSMITH_EVENTS_URL=.*|FLAGSMITH_EVENTS_URL=http://localhost:8080/|" .env > "$TMP/env" && mv "$TMP/env" .env
+  echo "COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml:docker-compose.production.yml}" >> .env   # managed: + the overlay
 fi
 # Where Flagsmith's own database and the warehouse live, and who to query them as.
 FS_DB=postgres; FS_DB_USER=postgres; FS_DB_NAME=flagsmith; WH_SCHEMA=flagsmith_exp
 CH=clickhouse; CH_USER=flagsmith; WH_PG=warehouse-db; WH_PG_ADMIN=postgres; WH_PG_DB=warehouse
 WH_CH=warehouse-clickhouse; WH_CH_ADMIN=admin
-if [ "$INFRA" = managed ]; then   # README → Going to production → Managed services
+if [ "$INFRA" = managed ]; then   # docs/PRODUCTION.md → Managed services
   FS_DB=remote-flagsmith-db; FS_DB_USER=fsadmin; FS_DB_NAME=flagsmith_prod
   { echo "LOCAL_POSTGRES=0"; echo "FLAGSMITH_DB_HOST=$FS_DB"; echo "FLAGSMITH_DB_USER=$FS_DB_USER"; echo "FLAGSMITH_DB_NAME=$FS_DB_NAME"
     echo "LOCAL_KAFKA=0"; echo "KAFKA_BOOTSTRAP_SERVERS=remote-kafka:9092"; echo "LOCAL_WAREHOUSE=0"; } >> .env

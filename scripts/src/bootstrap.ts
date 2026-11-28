@@ -74,7 +74,7 @@ async function sendCheckEvent(eventsUrl: string, environmentKey: string, profile
       body: JSON.stringify({ events: [{ event: 'kit_connection_check', identifier: 'bootstrap', timestamp: Date.now() }] }),
     });
   } catch {
-    throw new Error(`The ingestion server isn't answering at ${url}. Is \`docker compose --profile ${profile} up -d\` running?`);
+    throw new Error(`The ingestion server isn't answering at ${url}. Is \`docker compose --profile ${profile} up -d\` running, with COMPOSE_FILE set in .env? (docs/PRODUCTION.md)`);
   }
   const body = await res.text();
   let accepted = 0;
@@ -92,7 +92,7 @@ async function main() {
   const prefix = { 'external-postgres': 'WAREHOUSE_DB', 'external-clickhouse': 'WAREHOUSE_CH' }[mode as string];
   if (prefix) {
     if (!process.env[`${prefix}_PASSWORD`]) {
-      throw new Error(`EXPERIMENT_WAREHOUSE=${mode} needs ${prefix}_PASSWORD in .env (README → Going to production → Path 2).`);
+      throw new Error(`EXPERIMENT_WAREHOUSE=${mode} needs ${prefix}_PASSWORD in .env (docs/PRODUCTION.md → Path 2).`);
     }
     const port = process.env[`${prefix}_PORT`];
     if (port !== undefined && port !== '' && !/^\d{1,5}$/.test(port.trim())) throw new Error(`${prefix}_PORT must be a port number (got "${port}")`);
