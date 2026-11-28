@@ -9,7 +9,7 @@
 import { randomBytes } from 'node:crypto';
 import { Api, ApiError, publicPost } from './lib/api.js';
 import { apiUrl, env, writeEnv } from './lib/env.js';
-import { FLAGSMITH_DB_CONFIG, isClickHouseManaged, isFlagsmithDb, planWarehouse, warehouseMode } from './lib/warehouse.js';
+import { FLAGSMITH_DB_CONFIG, isClickHouseManaged, isExternalPostgres, isFlagsmithDb, planWarehouse, warehouseMode, type WarehouseMode } from './lib/warehouse.js';
 
 const log = (s: string) => console.log(`  ✓ ${s}`);
 
@@ -22,8 +22,33 @@ async function waitForFlagsmith() {
   throw new Error(`Flagsmith is not answering at ${health}. Is \`docker compose up -d\` running?`);
 }
 
+/** The warehouse connection bootstrap creates in each mode (bodies verified against Flagsmith v2.295.2). */
+function newWarehouseConnection(mode: WarehouseMode) {
+  if (mode === 'clickhouse') {
+    // The `flagsmith` type takes no config: it reads the API's EXPERIMENTATION_CLICKHOUSE_URL.
+    return { warehouse_type: 'flagsmith', name: 'Flagsmith (ClickHouse)' };
+  }
+  if (mode === 'external-postgres') {
+    // Defaults point at the kit's stand-in warehouse (service `warehouse-db`); set WAREHOUSE_DB_* for your own.
+    return {
+      warehouse_type: 'postgres',
+      name: 'Your Postgres warehouse',
+      config: {
+        host: process.env.WAREHOUSE_DB_HOST || 'warehouse-db',
+        port: Number(process.env.WAREHOUSE_DB_PORT || 5432),
+        database: process.env.WAREHOUSE_DB_NAME || 'warehouse',
+        schema: process.env.WAREHOUSE_DB_SCHEMA || 'flagsmith_exp',
+        username: process.env.WAREHOUSE_DB_USER || 'flagsmith_warehouse',
+        sslmode: process.env.WAREHOUSE_DB_SSLMODE || 'disable',
+      },
+      credentials: { password: env('WAREHOUSE_DB_PASSWORD') },
+    };
+  }
+  return { warehouse_type: 'postgres', name: 'Flagsmith database', config: FLAGSMITH_DB_CONFIG };
+}
+
 /** POST one event to the ingestion server (`<base>/v1/events`, as the SDKs do). */
-async function sendCheckEvent(eventsUrl: string, environmentKey: string) {
+async function sendCheckEvent(eventsUrl: string, environmentKey: string, profile: string) {
   const url = eventsUrl.replace(/\/?$/, '/') + 'v1/events';
   let res: Response;
   try {
@@ -33,7 +58,7 @@ async function sendCheckEvent(eventsUrl: string, environmentKey: string) {
       body: JSON.stringify({ events: [{ event: 'kit_connection_check', identifier: 'bootstrap', timestamp: Date.now() }] }),
     });
   } catch {
-    throw new Error(`The ingestion server isn't answering at ${url}. Is \`docker compose --profile clickhouse up -d\` running?`);
+    throw new Error(`The ingestion server isn't answering at ${url}. Is \`docker compose --profile ${profile} up -d\` running?`);
   }
   const body = await res.text();
   let accepted = 0;
@@ -45,10 +70,18 @@ async function main() {
   // Check the settings first, so a mistake fails before anything is created.
   const mode = warehouseMode(process.env.EXPERIMENT_WAREHOUSE);
   const eventsUrl = process.env.FLAGSMITH_EVENTS_URL;
-  if (mode === 'clickhouse' && !eventsUrl) {
-    throw new Error('EXPERIMENT_WAREHOUSE=clickhouse needs FLAGSMITH_EVENTS_URL=http://localhost:8080/ in .env (the ingestion server).');
+  if (mode !== 'local' && !eventsUrl) {
+    throw new Error(`EXPERIMENT_WAREHOUSE=${mode} needs FLAGSMITH_EVENTS_URL=http://localhost:8080/ in .env (the ingestion server).`);
   }
-  console.log(`Bootstrapping self-hosted Flagsmith…${mode === 'clickhouse' ? ' (ClickHouse pipeline)' : ''}`);
+  if (mode === 'external-postgres') {
+    if (!process.env.WAREHOUSE_DB_PASSWORD) {
+      throw new Error('EXPERIMENT_WAREHOUSE=external-postgres needs WAREHOUSE_DB_PASSWORD in .env (README → Going to production → Path 2).');
+    }
+    const port = process.env.WAREHOUSE_DB_PORT;
+    if (port !== undefined && port !== '' && !/^\d{1,5}$/.test(port.trim())) throw new Error(`WAREHOUSE_DB_PORT must be a port number (got "${port}")`);
+  }
+  const pipeline = { local: '', clickhouse: ' (ClickHouse pipeline)', 'external-postgres': ' (Kafka → your Postgres pipeline)' }[mode];
+  console.log(`Bootstrapping self-hosted Flagsmith…${pipeline}`);
   await waitForFlagsmith();
   log('Flagsmith is up');
 
@@ -122,16 +155,25 @@ If this admin already exists, put its password in .env as ADMIN_PASSWORD.`);
   const whPath = `environments/${environment.api_key}/warehouse-connections/`;
   const plan = planWarehouse(await admin.getAll(whPath), mode);
   if (plan.action === 'error') throw new Error(plan.message);
-  let wh = plan.action === 'use'
-    ? plan.conn
-    : mode === 'clickhouse'
-      // The `flagsmith` type takes no config: it reads the API's EXPERIMENTATION_CLICKHOUSE_URL.
-      ? await admin.post(whPath, { warehouse_type: 'flagsmith', name: 'Flagsmith (ClickHouse)' })
-      : await admin.post(whPath, { warehouse_type: 'postgres', name: 'Flagsmith database', config: FLAGSMITH_DB_CONFIG });
+  let wh = plan.action === 'use' ? plan.conn : await admin.post(whPath, newWarehouseConnection(mode));
+  const created = plan.action === 'create';
+  if (mode === 'external-postgres' && !created && wh.status !== 'connected') {
+    // Re-run after fixing WAREHOUSE_DB_*: push the new settings before re-testing. Flagsmith doesn't let a
+    // warehouse's host change (docs: "disconnect and create a new connection").
+    const desired = newWarehouseConnection(mode) as { config: Record<string, unknown>; credentials: unknown };
+    if (wh.config?.host !== desired.config.host) {
+      throw new Error(`The warehouse connection points at host "${wh.config?.host}", but WAREHOUSE_DB_HOST is "${desired.config.host}". `
+        + 'Flagsmith can\'t change a warehouse\'s host: remove the connection (Environment Settings → Warehouse) and run bootstrap again.');
+    }
+    const { host: _host, ...rest } = desired.config;
+    wh = await admin.req('PATCH', `${whPath}${wh.id}/`, { config: rest, credentials: desired.credentials });
+    log('updated the warehouse connection from WAREHOUSE_DB_*');
+  }
+  const wasConnected = wh.status === 'connected';
   if (mode === 'clickhouse' && wh.status !== 'connected') {
     // It connects once ClickHouse has received an event: send one through the ingestion server.
     wh = await admin.post(`${whPath}${wh.id}/test-warehouse-connection/`); // created → pending_connection
-    await sendCheckEvent(eventsUrl!, serverKey);
+    await sendCheckEvent(eventsUrl!, serverKey, 'clickhouse');
     log('sent a check event through the ingestion server');
   }
   for (let i = 0; wh.status !== 'connected' && i < (mode === 'clickhouse' ? 30 : 10); i++) {
@@ -139,8 +181,15 @@ If this admin already exists, put its password in .env as ADMIN_PASSWORD.`);
     if (wh.status !== 'connected') await new Promise((r) => setTimeout(r, 1000));
   }
   if (wh.status !== 'connected') throw new Error(`Warehouse is "${wh.status}": ${wh.status_detail ?? 'no detail'}`);
-  const kind = isFlagsmithDb(wh) ? 'Flagsmith database' : isClickHouseManaged(wh) ? 'ClickHouse via ingestion server' : `${wh.warehouse_type}, external`;
+  const kind = isFlagsmithDb(wh) ? 'Flagsmith database' : isClickHouseManaged(wh) ? 'ClickHouse via ingestion server'
+    : isExternalPostgres(wh) ? 'your Postgres via Kafka + warehouse delivery' : `${wh.warehouse_type}, external`;
   log(`warehouse "${wh.name}" (${kind}, status: ${wh.status})`);
+  if (mode === 'external-postgres' && !wasConnected) {
+    // Connected means Flagsmith verified the table and permissions. Also check, once, that the ingestion
+    // server takes our key and hands events to Kafka (this writes one `kit_connection_check` row).
+    await sendCheckEvent(eventsUrl!, serverKey, 'kafka');
+    log('ingestion server accepted a check event (→ Kafka → warehouse delivery)');
+  }
 
   writeEnv({
     FLAGSMITH_ORG_API_KEY: orgKey,

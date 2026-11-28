@@ -7,22 +7,28 @@
  * ClickHouse mode (compose profile `clickhouse`, EXPERIMENT_WAREHOUSE=clickhouse): the `flagsmith`
  * warehouse type, which reads from the API's EXPERIMENTATION_CLICKHOUSE_URL and becomes connected
  * once ClickHouse has received an event (Flagsmith v2.295.2, experimentation/services.py).
+ * External-Postgres mode (compose profile `kafka`, EXPERIMENT_WAREHOUSE=external-postgres): a `postgres`
+ * connection to your own database, fed by Flagsmith's ingestion server → Kafka → warehouse delivery.
  * Production with your own warehouse: any connection already connected is used as it is.
  * Nothing here ever deletes a connection.
  */
 export type WarehouseConnection = { id: number; warehouse_type: string; status: string; name: string; config?: any };
-export type WarehouseMode = 'local' | 'clickhouse';
+export const WAREHOUSE_MODES = ['local', 'clickhouse', 'external-postgres'] as const;
+export type WarehouseMode = (typeof WAREHOUSE_MODES)[number];
 
 export const FLAGSMITH_DB_CONFIG = { source: 'flagsmith_database' } as const;
 
 export const isFlagsmithDb = (c: WarehouseConnection) =>
   c.warehouse_type === 'postgres' && c.config?.source === FLAGSMITH_DB_CONFIG.source;
 export const isClickHouseManaged = (c: WarehouseConnection) => c.warehouse_type === 'flagsmith';
+export const isExternalPostgres = (c: WarehouseConnection) => c.warehouse_type === 'postgres' && !isFlagsmithDb(c);
 
 export function warehouseMode(value: string | undefined): WarehouseMode {
   const v = (value || 'local').toLowerCase();
-  if (v !== 'local' && v !== 'clickhouse') throw new Error(`EXPERIMENT_WAREHOUSE must be "local" or "clickhouse" (got "${value}")`);
-  return v;
+  if (!(WAREHOUSE_MODES as readonly string[]).includes(v)) {
+    throw new Error(`EXPERIMENT_WAREHOUSE must be one of ${WAREHOUSE_MODES.join(', ')} (got "${value}")`);
+  }
+  return v as WarehouseMode;
 }
 
 export type WarehousePlan =
@@ -32,7 +38,9 @@ export type WarehousePlan =
 
 /** Decide what bootstrap does with an environment's existing warehouse connections. */
 export function planWarehouse(conns: WarehouseConnection[], mode: WarehouseMode = 'local'): WarehousePlan {
-  return mode === 'clickhouse' ? planClickHouse(conns) : planLocal(conns);
+  if (mode === 'clickhouse') return planPipeline(conns, isClickHouseManaged, 'ClickHouse');
+  if (mode === 'external-postgres') return planPipeline(conns, isExternalPostgres, 'external Postgres');
+  return planLocal(conns);
 }
 
 function planLocal(conns: WarehouseConnection[]): WarehousePlan {
@@ -46,6 +54,14 @@ function planLocal(conns: WarehouseConnection[]): WarehousePlan {
       action: 'error',
       message: `This environment uses the ClickHouse pipeline ("${managed.name}", ${managed.status}). `
         + 'Set EXPERIMENT_WAREHOUSE=clickhouse in .env and run `docker compose --profile clickhouse up -d` (README → Going to production → Path 1).',
+    };
+  }
+  const own = conns.find(isExternalPostgres);
+  if (own) {
+    return {
+      action: 'error',
+      message: `This environment uses your own Postgres warehouse ("${own.name}", ${own.status}). `
+        + 'Set EXPERIMENT_WAREHOUSE=external-postgres in .env and run `docker compose --profile kafka up -d` (README → Going to production → Path 2).',
     };
   }
   // 3. Not connected yet but not failed: use it, and bootstrap tests the connection.
@@ -65,17 +81,17 @@ function planLocal(conns: WarehouseConnection[]): WarehousePlan {
   return { action: 'create' };
 }
 
-function planClickHouse(conns: WarehouseConnection[]): WarehousePlan {
-  // Any status, errored included: bootstrap re-tests it and sends a check event, so a fixed
-  // EXPERIMENTATION_CLICKHOUSE_URL recovers on the next run.
-  const managed = conns.find(isClickHouseManaged);
-  if (managed) return { action: 'use', conn: managed };
+/** ClickHouse / external-Postgres pipelines: use this mode's connection, or create it on a clean environment. */
+function planPipeline(conns: WarehouseConnection[], isMine: (c: WarehouseConnection) => boolean, label: string): WarehousePlan {
+  // Any status, errored included: bootstrap re-tests it, so fixed settings recover on the next run.
+  const mine = conns.find(isMine);
+  if (mine) return { action: 'use', conn: mine };
   const other = conns[0];
   if (other) {
     return {
       action: 'error',
       message: `This environment already uses a "${other.warehouse_type}" warehouse ("${other.name}"). `
-        + 'For the ClickHouse pipeline start from a fresh instance (docker compose down -v), or remove that warehouse in the dashboard.',
+        + `For the ${label} pipeline start from a fresh instance (docker compose down -v), or remove that warehouse in the dashboard.`,
     };
   }
   return { action: 'create' };
@@ -83,9 +99,8 @@ function planClickHouse(conns: WarehouseConnection[]): WarehousePlan {
 
 /** The connection that's receiving events. In ClickHouse mode that's the ClickHouse one. */
 export function activeWarehouse(conns: WarehouseConnection[], mode: WarehouseMode = 'local') {
-  if (mode === 'clickhouse') {
-    const managed = conns.find(isClickHouseManaged);
-    if (managed) return managed;
-  }
+  const mine = mode === 'clickhouse' ? conns.find(isClickHouseManaged)
+    : mode === 'external-postgres' ? conns.find(isExternalPostgres) : undefined;
+  if (mine) return mine;
   return conns.find((c) => c.status === 'connected') ?? conns[0];
 }

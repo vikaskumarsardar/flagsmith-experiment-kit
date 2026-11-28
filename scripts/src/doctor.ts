@@ -13,7 +13,7 @@ import { Api, ApiError } from './lib/api.js';
 import { apiUrl, env } from './lib/env.js';
 import { pct, sampleSizePerArm, srmPValue } from './lib/stats.js';
 import { bold, cyan, dim, green, red, yellow } from './lib/term.js';
-import { activeWarehouse, isClickHouseManaged, isFlagsmithDb, warehouseMode } from './lib/warehouse.js';
+import { activeWarehouse, isClickHouseManaged, isExternalPostgres, isFlagsmithDb, warehouseMode } from './lib/warehouse.js';
 
 // ── Types & output ───────────────────────────────────────────────────────
 type Status = 'pass' | 'warn' | 'fail' | 'skip';
@@ -91,7 +91,7 @@ async function visit(cookie?: string) {
 
 // ── Checks ───────────────────────────────────────────────────────────────
 function checkWarehouse(wh: any) {
-  if (wh?.status === 'connected') report('warehouse', 'pass', `warehouse "${wh.name}" connected (${isFlagsmithDb(wh) ? 'Flagsmith database' : isClickHouseManaged(wh) ? 'ClickHouse via ingestion server' : wh.warehouse_type})`);
+  if (wh?.status === 'connected') report('warehouse', 'pass', `warehouse "${wh.name}" connected (${isFlagsmithDb(wh) ? 'Flagsmith database' : isClickHouseManaged(wh) ? 'ClickHouse via ingestion server' : isExternalPostgres(wh) ? 'your Postgres via Kafka' : wh.warehouse_type})`);
   else report('warehouse', 'fail', wh ? `warehouse is "${wh.status}"` : 'no warehouse connection', 'npm run bootstrap');
 }
 

@@ -85,5 +85,32 @@ test('warehouseMode parses EXPERIMENT_WAREHOUSE', () => {
   assert.equal(warehouseMode(undefined), 'local');
   assert.equal(warehouseMode(''), 'local');
   assert.equal(warehouseMode('ClickHouse'), 'clickhouse');
-  assert.throws(() => warehouseMode('kafka'), /must be "local" or "clickhouse"/);
+  assert.equal(warehouseMode('external-postgres'), 'external-postgres');
+  assert.throws(() => warehouseMode('kafka'), /must be one of local, clickhouse, external-postgres/);
+});
+
+// ── External-Postgres mode (compose profile `kafka`) ──
+test('external-postgres mode: fresh environment → create the Postgres connection', () => {
+  assert.deepEqual(planWarehouse([], 'external-postgres'), { action: 'create' });
+});
+
+test('external-postgres mode: an existing external Postgres connection is reused, even if errored', () => {
+  assert.equal(usedId(planWarehouse([conn(3, 'postgres', 'errored', { host: 'warehouse-db' })], 'external-postgres')), 3);
+});
+
+test('external-postgres mode: the local "Flagsmith database" is not mistaken for your own Postgres', () => {
+  const plan = planWarehouse([flagsmithDb(1)], 'external-postgres');
+  assert.equal(plan.action, 'error');
+  assert.match(plan.action === 'error' ? plan.message : '', /external Postgres pipeline.*down -v/);
+});
+
+test('doctor follows external-postgres mode', () => {
+  const conns = [flagsmithDb(1), conn(3, 'postgres', 'connected', { host: 'warehouse-db' })];
+  assert.equal(activeWarehouse(conns, 'external-postgres').id, 3);
+});
+
+test('local mode points an unconnected Path 2 connection back to its mode, instead of suggesting removal', () => {
+  const plan = planWarehouse([conn(3, 'postgres', 'errored', { host: 'warehouse-db' })]);
+  assert.equal(plan.action, 'error');
+  assert.match(plan.action === 'error' ? plan.message : '', /EXPERIMENT_WAREHOUSE=external-postgres.*--profile kafka/);
 });
