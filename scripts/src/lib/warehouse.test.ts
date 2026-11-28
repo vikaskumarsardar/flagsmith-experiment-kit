@@ -86,7 +86,8 @@ test('warehouseMode parses EXPERIMENT_WAREHOUSE', () => {
   assert.equal(warehouseMode(''), 'local');
   assert.equal(warehouseMode('ClickHouse'), 'clickhouse');
   assert.equal(warehouseMode('external-postgres'), 'external-postgres');
-  assert.throws(() => warehouseMode('kafka'), /must be one of local, clickhouse, external-postgres/);
+  assert.equal(warehouseMode('external-clickhouse'), 'external-clickhouse');
+  assert.throws(() => warehouseMode('kafka'), /must be one of local, clickhouse, external-postgres, external-clickhouse/);
 });
 
 // ── External-Postgres mode (compose profile `kafka`) ──
@@ -113,4 +114,29 @@ test('local mode points an unconnected Path 2 connection back to its mode, inste
   const plan = planWarehouse([conn(3, 'postgres', 'errored', { host: 'warehouse-db' })]);
   assert.equal(plan.action, 'error');
   assert.match(plan.action === 'error' ? plan.message : '', /EXPERIMENT_WAREHOUSE=external-postgres.*--profile kafka/);
+});
+
+// ── External-ClickHouse mode (compose profile `kafka-clickhouse`) ──
+test('external-clickhouse mode: fresh environment → create the clickhouse connection', () => {
+  assert.deepEqual(planWarehouse([], 'external-clickhouse'), { action: 'create' });
+});
+
+test('external-clickhouse mode: path 1\'s flagsmith-type ClickHouse is not mistaken for your own ClickHouse', () => {
+  const plan = planWarehouse([conn(2, 'flagsmith', 'connected')], 'external-clickhouse');
+  assert.equal(plan.action, 'error');
+  assert.match(plan.action === 'error' ? plan.message : '', /external ClickHouse pipeline/);
+});
+
+test('external-clickhouse mode: an existing (even errored) clickhouse connection is reused; doctor agrees', () => {
+  const conns = [conn(9, 'clickhouse', 'errored', { host: 'warehouse-clickhouse' })];
+  assert.equal(usedId(planWarehouse(conns, 'external-clickhouse')), 9);
+  assert.equal(activeWarehouse(conns, 'external-clickhouse').id, 9);
+});
+
+test('local mode: an errored own ClickHouse points back to the kit\'s ClickHouse pipeline, never "remove it"', () => {
+  const plan = planWarehouse([conn(9, 'clickhouse', 'errored', { host: 'warehouse-clickhouse' })]);
+  assert.equal(plan.action, 'error');
+  const msg = plan.action === 'error' ? plan.message : '';
+  assert.match(msg, /EXPERIMENT_WAREHOUSE=external-clickhouse.*--profile kafka-clickhouse/);
+  assert.doesNotMatch(msg, /remove it/);
 });

@@ -9,11 +9,13 @@
  * once ClickHouse has received an event (Flagsmith v2.295.2, experimentation/services.py).
  * External-Postgres mode (compose profile `kafka`, EXPERIMENT_WAREHOUSE=external-postgres): a `postgres`
  * connection to your own database, fed by Flagsmith's ingestion server → Kafka → warehouse delivery.
+ * External-ClickHouse mode (profile `kafka-clickhouse`, EXPERIMENT_WAREHOUSE=external-clickhouse): the same
+ * pipeline into your own ClickHouse (a `clickhouse` connection; not the `flagsmith` type of path 1).
  * Production with your own warehouse: any connection already connected is used as it is.
  * Nothing here ever deletes a connection.
  */
 export type WarehouseConnection = { id: number; warehouse_type: string; status: string; name: string; config?: any };
-export const WAREHOUSE_MODES = ['local', 'clickhouse', 'external-postgres'] as const;
+export const WAREHOUSE_MODES = ['local', 'clickhouse', 'external-postgres', 'external-clickhouse'] as const;
 export type WarehouseMode = (typeof WAREHOUSE_MODES)[number];
 
 export const FLAGSMITH_DB_CONFIG = { source: 'flagsmith_database' } as const;
@@ -22,6 +24,7 @@ export const isFlagsmithDb = (c: WarehouseConnection) =>
   c.warehouse_type === 'postgres' && c.config?.source === FLAGSMITH_DB_CONFIG.source;
 export const isClickHouseManaged = (c: WarehouseConnection) => c.warehouse_type === 'flagsmith';
 export const isExternalPostgres = (c: WarehouseConnection) => c.warehouse_type === 'postgres' && !isFlagsmithDb(c);
+export const isExternalClickHouse = (c: WarehouseConnection) => c.warehouse_type === 'clickhouse';
 
 export function warehouseMode(value: string | undefined): WarehouseMode {
   const v = (value || 'local').toLowerCase();
@@ -40,6 +43,7 @@ export type WarehousePlan =
 export function planWarehouse(conns: WarehouseConnection[], mode: WarehouseMode = 'local'): WarehousePlan {
   if (mode === 'clickhouse') return planPipeline(conns, isClickHouseManaged, 'ClickHouse');
   if (mode === 'external-postgres') return planPipeline(conns, isExternalPostgres, 'external Postgres');
+  if (mode === 'external-clickhouse') return planPipeline(conns, isExternalClickHouse, 'external ClickHouse');
   return planLocal(conns);
 }
 
@@ -72,10 +76,13 @@ function planLocal(conns: WarehouseConnection[]): WarehousePlan {
   // 4. Only failed ones: stop and say how to fix it.
   if (conns.length) {
     const c = conns[0];
+    const kitHint = isExternalClickHouse(c)
+      ? ' If you set it up with the kit\'s ClickHouse pipeline, set EXPERIMENT_WAREHOUSE=external-clickhouse and run `docker compose --profile kafka-clickhouse up -d`; re-running bootstrap then repairs it.'
+      : '';
     return {
       action: 'error',
       message: `This environment has a "${c.warehouse_type}" warehouse ("${c.name}") that isn't connected (status: ${c.status}). `
-        + 'Fix it in the dashboard (Environment Settings → Warehouse), or remove it to use the Flagsmith database.',
+        + `Fix it in the dashboard (Environment Settings → Warehouse).${kitHint}`,
     };
   }
   return { action: 'create' };
@@ -100,7 +107,8 @@ function planPipeline(conns: WarehouseConnection[], isMine: (c: WarehouseConnect
 /** The connection that's receiving events. In ClickHouse mode that's the ClickHouse one. */
 export function activeWarehouse(conns: WarehouseConnection[], mode: WarehouseMode = 'local') {
   const mine = mode === 'clickhouse' ? conns.find(isClickHouseManaged)
-    : mode === 'external-postgres' ? conns.find(isExternalPostgres) : undefined;
+    : mode === 'external-postgres' ? conns.find(isExternalPostgres)
+      : mode === 'external-clickhouse' ? conns.find(isExternalClickHouse) : undefined;
   if (mine) return mine;
   return conns.find((c) => c.status === 'connected') ?? conns[0];
 }
