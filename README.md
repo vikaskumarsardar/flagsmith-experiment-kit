@@ -232,6 +232,10 @@ FACTS.md · PLAN.md        verified facts + build log from the hackathon
 - One experiment per kit. To test something else, edit `experiment.config.ts` with a **new flag name**.
 - The SDK buffers events (flushed every 2 s here). Stopping the server can drop the last few.
 
+## How it was built
+
+Built with Claude Code as an AI pair programmer. The build log, with test results for each step, is in [PLAN.md](PLAN.md), and every Flagsmith detail the code relies on is in [FACTS.md](FACTS.md) with its source.
+
 ## License
 
 MIT
