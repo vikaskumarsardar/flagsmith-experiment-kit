@@ -177,6 +177,12 @@ function verdict(metric: any, { n, conv, totalN }: Tally): string {
   }
   const { lift, ci_low, ci_high, chance_to_win } = best.inf;
   const range = `95% interval ${pct(ci_low)} to ${pct(ci_high)}`;
+  // The rules below read a positive lift as better. For a "lower is better" metric that reading would be
+  // backwards, and it isn't verified how Flagsmith orients chance_to_win there, so report the numbers only.
+  if ((cfg.metric.direction as string) !== 'up') {
+    return `"${best.key}" vs control: ${pct(lift)} ${cfg.metric.name.toLowerCase()} (${range}, ${(chance_to_win * 100).toFixed(0)}% chance to win). `
+      + 'This metric is "lower is better": read the verdict in the Flagsmith dashboard.';
+  }
   if (ci_low > 0 && chance_to_win >= 0.95) {
     return `"${best.key}" beats control: ${pct(lift)} ${cfg.metric.name.toLowerCase()} (${range}, ${(chance_to_win * 100).toFixed(1)}% chance to win). Safe to ship "${best.key}".`;
   }

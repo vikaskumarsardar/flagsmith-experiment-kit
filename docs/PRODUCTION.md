@@ -184,7 +184,7 @@ The kit makes every piece swappable and tested. Running it at scale is still you
 | Backups, monitoring | none | managed-database snapshots; alert on the ingestion server's `/health` and warehouse delivery's logs |
 | `DJANGO_ALLOWED_HOSTS` | `*` | your domain |
 
-**Why the events-URL workaround exists:** the SDKs are built for the ingestion server, whose endpoint is `/v1/events` with no trailing slash. Flagsmith's API has a separate fallback endpoint for the "Flagsmith database" mode at `/api/v1/events/`, with a slash. The kit's default `eventsApiUrl` bridges the two (see `shared/self-hosted.ts`). With a real ingestion server you don't need it, and `FLAGSMITH_EVENTS_URL` bypasses it.
+**Why the app sets an events URL at all:** the SDK appends `v1/events` to `eventsApiUrl`, which suits the ingestion server (`POST /v1/events`), and without the setting it sends events to Flagsmith Cloud. In the default setup the kit points it at Flagsmith's own API (`…/api/` → `/api/v1/events`, see `shared/self-hosted.ts`). With an ingestion server, `FLAGSMITH_EVENTS_URL` is its base URL instead.
 
 # Tests
 

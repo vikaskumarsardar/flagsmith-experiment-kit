@@ -16,6 +16,7 @@ function validateConfig() {
   const errors: string[] = [];
   if (!/^[a-z0-9_]+$/.test(cfg.flag)) errors.push(`flag "${cfg.flag}" must be lowercase letters, digits and _`);
   const keys = cfg.variations.map((v) => v.key);
+  if (!keys.length) errors.push('add at least one variation besides control');
   if (new Set(keys).size !== keys.length) errors.push('variation keys must be unique');
   if (keys.includes(cfg.control.key)) errors.push(`"${cfg.control.key}" is reserved for control`);
   for (const v of cfg.variations) {
@@ -125,6 +126,12 @@ async function main() {
     for (const k of live.keys()) if (!cfg.variations.some((v) => v.key === k)) diff.push(`extra variation ${k}`);
     const events = (d.metrics ?? []).map((m: any) => metrics.find((x) => x.id === m.metric)?.definition?.event ?? m.metric_name);
     if (!events.includes(cfg.metric.event)) diff.push(`metric events [${events.join(', ')}] vs config "${cfg.metric.event}"`);
+    // Same event, but counted differently or with the opposite goal, is drift too.
+    const same = (d.metrics ?? []).map((m: any) => metrics.find((x) => x.id === m.metric))
+      .find((m: any) => m?.definition?.event === cfg.metric.event);
+    if (same && (same.aggregation !== cfg.metric.aggregation || same.direction !== cfg.metric.direction)) {
+      diff.push(`metric "${cfg.metric.event}" is ${same.aggregation}, ${same.direction} vs config ${cfg.metric.aggregation}, ${cfg.metric.direction}`);
+    }
     return diff;
   };
   if (draft && (await differences(draft)).length) {

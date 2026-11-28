@@ -156,7 +156,7 @@ The identity probe sends an `x-experiment-probe: 1` header. The app then evaluat
 These came up while building it, and the kit works around them:
 
 1. **The "Flagsmith database" warehouse** is a `postgres` connection whose config is exactly `{"source": "flagsmith_database"}`. A `warehouse_type: "flagsmith"` connection never connects on self-hosted, and `/api/v1/events/` answers *"This environment does not store events in Flagsmith."* `bootstrap` creates the right one.
-2. **The events URL needs a trailing slash.** The JS and Node SDKs post to `${eventsApiUrl}v1/events`, but self-hosted Flagsmith (2.295.2) only routes `/api/v1/events/`, so every event gets a 404. **The SDK logs and drops failures silently.** The kit sets `eventsApiUrl` to `…/api/v1/events/?_=`, which pushes the SDK's suffix into a harmless query string ([`shared/self-hosted.ts`](shared/self-hosted.ts)).
+2. **The SDK sends experiment events to Flagsmith Cloud by default.** The Node SDK's events URL doesn't follow `apiUrl`: unless you set `eventsApiUrl`, exposures and conversions go to `https://events.api.flagsmith.com/`, which rejects a self-hosted key. Setting it to the obvious `apiUrl` (`…/api/v1/`) fails too, because the SDK appends `v1/events` and posts to `…/api/v1/v1/events` (405). **The SDK drops these failures silently.** The kit sets `eventsApiUrl` to `…/api/`, so events reach `/api/v1/events` ([`shared/self-hosted.ts`](shared/self-hosted.ts)).
 3. **Kill switch during a test:** turning the flag off in the environment doesn't change what enrolled users see while an experiment runs. **Pause the experiment** instead.
 4. **SDK users outside the rollout are still bucketed into a variant.** Check `flag.experiment.inExperiment` and render control when it's false.
 
@@ -172,7 +172,7 @@ The default setup keeps everything inside Flagsmith's own Postgres, which is all
 
 Every mode runs the full integration suite. Building these paths turned up two problems in Flagsmith itself:
 - **Flagsmith's documented ClickHouse permissions aren't enough.** Warehouse delivery also needs `CREATE TEMPORARY TABLE`, or every insert fails (error 497).
-- **The Node SDK leaves the trailing slash off the events URL**, so on self-hosted Flagsmith its events never reach the API's fallback endpoint. The kit works around it (`shared/self-hosted.ts`).
+- **The Node SDK sends experiment events to Flagsmith Cloud by default**, even when `apiUrl` points at your own server, and the obvious fix (`eventsApiUrl = apiUrl`) doubles the `v1` and gets a 405. Both fail silently. The kit sets the right URL (`shared/self-hosted.ts`).
 
 ## Configuration
 
@@ -220,7 +220,7 @@ experiment.config.ts      the experiment: flag, copy, weights, metric
 app/                      Next.js 16 demo app (proxy.ts, page.tsx, api/convert)
 scripts/src/              bootstrap · setup · doctor · traffic (+ lib/: api client, stats, env)
 scripts/test/             integration.sh: end-to-end test
-shared/self-hosted.ts     events-URL workaround shared by app and scripts
+shared/self-hosted.ts     the self-hosted events URL, shared by app and scripts
 fixtures/                 real API responses the scripts were built against
 FACTS.md · PLAN.md        verified facts + build log from the hackathon
 ```

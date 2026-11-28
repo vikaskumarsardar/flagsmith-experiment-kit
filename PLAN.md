@@ -34,7 +34,7 @@ gives you:
 
 ### S0 — Ground + scaffold (Fri 27, about 1h)
 - [x] Create `flagsmith-experiment-kit/` (repo root = `wemakedevs/`), `git init`, `.gitignore`, `.env.example`, root `package.json` (npm workspaces: `app`, `scripts`)
-- [ ] User: create a public GitHub repo (deferred to the end; it's outward-facing)
+- [x] User: create a public GitHub repo (deferred to the end; it's outward-facing)
 - **Gate:** `npm install` succeeds and `git status` is clean after the first commit
 
 ### S1 — Self-hosted Flagsmith running (Fri 27, about 1.5h)
@@ -62,7 +62,7 @@ gives you:
 
 ### S4 — `npm run setup` (Sat 28 midday, about 2.5h)
 - [x] `experiment.config.ts` (flag, variations, weights, metric, hypothesis)
-- [ ] `scripts/setup.ts`: check the warehouse, then create the flag, options, metric and experiment. **Prints a plan and asks y/N before changing anything**. Safe to run twice
+- [x] `scripts/setup.ts`: check the warehouse, then create the flag, options, metric and experiment. **Prints a plan and asks y/N before changing anything**. Safe to run twice
 - **Gate:** run against a clean environment, and the experiment appears in the dashboard. Running it again doesn't duplicate anything
 
 ### S5 — `npm run doctor` (Sat 28 afternoon, about 3h)
@@ -78,7 +78,7 @@ gives you:
 ### S7 — README + fresh-clone test (Sat 28 night, about 2h)
 - [x] README: what it is, a 3-command quickstart, env vars, how Flagsmith is used, architecture diagram, results, limitations
 - [x] **Fresh-clone test:** clone into `/tmp`, follow the README exactly, fix anything that breaks
-- [ ] Push to GitHub
+- [x] Push to GitHub
 - **Gate:** the fresh clone reaches a working app plus `doctor` with no manual fixes
 
 ### S8 — Video + submit (Sun 29, before 14:00 IST)
@@ -137,3 +137,5 @@ Verified before coding (Flagsmith v2.295.2 source, docs, and repos; see FACTS.md
 | 2026-11-28 | P2b ✅ | Path 2 into your own ClickHouse (profile `kafka-clickhouse`, mode `external-clickhouse`). Testing found that Flagsmith's documented ClickHouse grants aren't enough (delivery's `input()` needs CREATE TEMPORARY TABLE), so the extra grant is added and documented. Also fixed: check-event timing for connections that come back connected at once. Manual gate: 2,000 exposures + 246 clicks in your ClickHouse, 0 in the fallback, doctor ✔ |
 | 2026-11-28 | P3 ✅ | Managed services: every connection in docker-compose.yml reads its address from .env (Flagsmith DB, Kafka incl. `KAFKA_AUTH=scram` for MSK, path 1 ClickHouse, both warehouses), `LOCAL_*=0` skips each bundled container (compose `scale: 0` + `required: false`), and `warehouse-setup-postgres` / `warehouse-setup-clickhouse` prepare an empty managed warehouse with the same SQL as the stand-ins (now idempotent, user/schema configurable). New `TEST_INFRA=managed`: stand-in "managed" services under other hostnames, database names, users and schema, no bundled container running. Results: managed local 37/37, clickhouse 39/39, external-postgres 42/42, external-clickhouse 42/42; bundled 36/38/40/40 unchanged. Found: an overlay compose file resolves relative paths from the project dir. Not tested: real AWS, SCRAM |
 | 2026-11-28 | P3b ✅ | Presentation pass (judging guide: "sane defaults"): `docker-compose.yml` back to the default only (81 lines: Flagsmith + Postgres); every pipeline moved to `docker-compose.production.yml`, opted into with `COMPOSE_FILE` in .env. Production docs moved to `docs/PRODUCTION.md`; README 236 lines with a short production section. Integration after the split: bundled 36/38/40/40, managed 37/39/42/42 |
+| 2026-11-29 | Fixes ✅ | Review items: doctor gives no verdict for a "lower is better" metric (unverified how Flagsmith orients chance_to_win there); setup rejects zero variations and flags metric aggregation/direction drift; proxy skips Chrome `Sec-Purpose: prefetch`; PLAN/FACTS tidied. **Correction:** the S2 "trailing-slash" finding was wrong. Tested: `/api/v1/events` works with and without the slash; the real gotcha is the Node SDK's events URL defaulting to Flagsmith Cloud, and `eventsApiUrl = apiUrl` doubling `v1` (405). The kit now uses `…/api/` instead of the `?_=` workaround |
+

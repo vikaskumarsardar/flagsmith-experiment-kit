@@ -12,7 +12,9 @@ export function proxy(request: NextRequest) {
   const demoBug = process.env.DEMO_BUG_UNSTABLE_ID === 'true';
   if (!demoBug && request.cookies.get(UID_COOKIE)?.value) return NextResponse.next();
   // Don't mint ids for prefetches or HEAD checks: those aren't visits.
-  const isPrefetch = request.headers.get('next-router-prefetch') || request.headers.get('purpose') === 'prefetch';
+  // (Next's own router prefetch, the legacy Purpose header, and Chrome's Sec-Purpose: prefetch / prefetch;prerender.)
+  const isPrefetch = request.headers.get('next-router-prefetch') || request.headers.get('purpose') === 'prefetch'
+    || request.headers.get('sec-purpose')?.includes('prefetch');
   if (request.method === 'HEAD' || isPrefetch) return NextResponse.next();
 
   const uid = crypto.randomUUID();
