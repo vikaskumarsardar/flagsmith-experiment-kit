@@ -2,12 +2,14 @@
  * npm run bootstrap
  * Turns a fresh self-hosted Flagsmith into a ready-to-experiment one:
  * admin user → organisation → project → Development environment → org API key
- * → server-side key → "Flagsmith database" warehouse. Writes the keys to .env.
+ * → server-side key → warehouse (an already-connected production warehouse if there is one,
+ * otherwise the local "Flagsmith database"). Writes the keys to .env.
  * Safe to run again: it reuses anything that already exists.
  */
 import { randomBytes } from 'node:crypto';
 import { Api, ApiError, publicPost } from './lib/api.js';
 import { apiUrl, env, writeEnv } from './lib/env.js';
+import { FLAGSMITH_DB_CONFIG, isFlagsmithDb, planWarehouse } from './lib/warehouse.js';
 
 const log = (s: string) => console.log(`  ✓ ${s}`);
 
@@ -89,31 +91,24 @@ If this admin already exists, put its password in .env as ADMIN_PASSWORD.`);
     log('created server-side key');
   } else log('server-side key already in .env');
 
-  // 7. Warehouse: "Flagsmith database" stores SDK events in Flagsmith's own Postgres.
-  //    It's a `postgres` connection whose config is exactly {"source":"flagsmith_database"}
-  //    (upstream: api/experimentation/warehouses/postgres.py → is_flagsmith_database_config).
+  // 7. Warehouse: where experiment events are stored. Reuses a connected production warehouse if the
+  //    environment has one; otherwise creates the local "Flagsmith database" one (lib/warehouse.ts).
   const whPath = `environments/${environment.api_key}/warehouse-connections/`;
-  const FLAGSMITH_DB = { source: 'flagsmith_database' };
-  const isFlagsmithDb = (c: any) => c.warehouse_type === 'postgres' && c.config?.source === FLAGSMITH_DB.source;
-  let conns = await admin.getAll(whPath);
-  // An earlier version of this script created a `flagsmith`-type connection, which can't
-  // store events on self-hosted installs. Replace it.
-  for (const legacy of conns.filter((c) => c.warehouse_type === 'flagsmith')) {
+  const plan = planWarehouse(await admin.getAll(whPath));
+  if (plan.action === 'error') throw new Error(plan.message);
+  for (const legacy of plan.remove) {
     await admin.req('DELETE', `${whPath}${legacy.id}/`);
-    log(`removed legacy "${legacy.warehouse_type}" warehouse #${legacy.id}`);
+    log(`removed unusable "${legacy.warehouse_type}" warehouse #${legacy.id}`);
   }
-  conns = conns.filter((c) => c.warehouse_type !== 'flagsmith');
-  let wh = conns.find(isFlagsmithDb);
-  if (!wh && conns.length) {
-    throw new Error(`This environment already has a "${conns[0].warehouse_type}" warehouse ("${conns[0].name}"). Remove it in the dashboard or use a fresh environment.`);
-  }
-  wh ??= await admin.post(whPath, { warehouse_type: 'postgres', name: 'Flagsmith database', config: FLAGSMITH_DB });
+  let wh = plan.action === 'use'
+    ? plan.conn
+    : await admin.post(whPath, { warehouse_type: 'postgres', name: 'Flagsmith database', config: FLAGSMITH_DB_CONFIG });
   for (let i = 0; wh.status !== 'connected' && i < 10; i++) {
     wh = await admin.post(`${whPath}${wh.id}/test-warehouse-connection/`);
     if (wh.status !== 'connected') await new Promise((r) => setTimeout(r, 1000));
   }
   if (wh.status !== 'connected') throw new Error(`Warehouse is "${wh.status}": ${wh.status_detail ?? 'no detail'}`);
-  log(`warehouse "${wh.name}" (${wh.warehouse_type}, status: ${wh.status})`);
+  log(`warehouse "${wh.name}" (${isFlagsmithDb(wh) ? 'Flagsmith database' : `${wh.warehouse_type}, external`}, status: ${wh.status})`);
 
   writeEnv({
     FLAGSMITH_ORG_API_KEY: orgKey,

@@ -13,6 +13,7 @@ import { Api, ApiError } from './lib/api.js';
 import { apiUrl, env } from './lib/env.js';
 import { pct, sampleSizePerArm, srmPValue } from './lib/stats.js';
 import { bold, cyan, dim, green, red, yellow } from './lib/term.js';
+import { activeWarehouse, isFlagsmithDb } from './lib/warehouse.js';
 
 // ── Types & output ───────────────────────────────────────────────────────
 type Status = 'pass' | 'warn' | 'fail' | 'skip';
@@ -90,7 +91,7 @@ async function visit(cookie?: string) {
 
 // ── Checks ───────────────────────────────────────────────────────────────
 function checkWarehouse(wh: any) {
-  if (wh?.status === 'connected') report('warehouse', 'pass', `warehouse "${wh.name}" connected`);
+  if (wh?.status === 'connected') report('warehouse', 'pass', `warehouse "${wh.name}" connected (${isFlagsmithDb(wh) ? 'Flagsmith database' : wh.warehouse_type})`);
   else report('warehouse', 'fail', wh ? `warehouse is "${wh.status}"` : 'no warehouse connection', 'npm run bootstrap');
 }
 
@@ -215,7 +216,7 @@ async function main() {
   const api = Api.withApiKey(env('FLAGSMITH_ORG_API_KEY'));
   const E = `environments/${envKey}`;
 
-  const wh = (await api.getAll(`${E}/warehouse-connections/`))[0];
+  const wh = activeWarehouse(await api.getAll(`${E}/warehouse-connections/`));
   checkWarehouse(wh);
 
   const feature = (await api.getAll(`projects/${projectId}/features/?search=${cfg.flag}`)).find((f) => f.name === cfg.flag);

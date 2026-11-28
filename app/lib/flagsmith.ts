@@ -5,6 +5,7 @@ import { selfHostedEventsUrl } from '../../shared/self-hosted';
 
 const apiUrl = process.env.FLAGSMITH_API_URL ?? 'http://localhost:8000/api/v1/';
 
+
 /** One SDK client per server process (kept on globalThis so dev hot-reload doesn't leak clients). */
 const g = globalThis as unknown as { __flagsmith?: Flagsmith };
 
@@ -12,12 +13,17 @@ function client(): Flagsmith {
   if (!process.env.FLAGSMITH_SERVER_KEY) {
     throw new Error('FLAGSMITH_SERVER_KEY is missing. Run `npm run bootstrap` at the repo root.');
   }
+  // Where experiment events go. Unset (local default): Flagsmith's own API, which stores them in the
+  // "Flagsmith database" warehouse. Production: the base URL of Flagsmith's ingestion server
+  // (flagsmith/events-ingestion-api); the SDK appends `v1/events`. Computed here so a bad URL
+  // surfaces through the callers' try/catch (page falls back to control) instead of at import.
+  const eventsUrl = process.env.FLAGSMITH_EVENTS_URL || selfHostedEventsUrl(apiUrl);
   g.__flagsmith ??= new Flagsmith({
     environmentKey: process.env.FLAGSMITH_SERVER_KEY,
     apiUrl,
     enableEvents: true, // needed for getExperimentFlag / trackEvent
     // Flush every 2 s (default 10 s) so fewer events are lost when the server stops.
-    eventProcessorConfig: { eventsApiUrl: selfHostedEventsUrl(apiUrl), flushInterval: 2000 },
+    eventProcessorConfig: { eventsApiUrl: eventsUrl, flushInterval: 2000 },
     requestTimeoutSeconds: 2,
   });
   return g.__flagsmith;
