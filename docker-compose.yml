@@ -3,10 +3,10 @@
 # Changes from the official file: image pinned, secrets read from .env, task-processor port 8001 not published.
 # The admin user, keys and warehouse are created over the REST API by `npm run bootstrap`.
 #
-# Optional production-style event pipeline (README → Going to production, path 1):
-#   docker compose --profile clickhouse up -d
-# adds ClickHouse + Flagsmith's ingestion server. Set EXPERIMENTATION_CLICKHOUSE_URL, EXPERIMENT_WAREHOUSE
-# and FLAGSMITH_EVENTS_URL in .env as described there.
+# Optional production-style event pipelines (README → Going to production). Pick one:
+#   docker compose --profile clickhouse up -d   # path 1: ingestion server → ClickHouse
+#   docker compose --profile kafka up -d        # path 2: ingestion server → Kafka → warehouse delivery → your Postgres
+# Each needs a few settings in .env, described in the README.
 
 x-flagsmith-image: &flagsmith-image docker.flagsmith.com/flagsmith/flagsmith:${FLAGSMITH_VERSION:-2.295.2}
 
@@ -28,6 +28,7 @@ x-flagsmith-env: &flagsmith-env
 volumes:
   pgdata:
   chdata:
+  whdata:
 
 services:
   postgres:
@@ -101,7 +102,7 @@ services:
   ingestion-role:
     # One-shot: the read-only Postgres role the ingestion server uses to check environment keys.
     image: postgres:15.5-alpine
-    profiles: [clickhouse]
+    profiles: [clickhouse, kafka]
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:-password}
     volumes:
@@ -133,3 +134,116 @@ services:
         condition: service_healthy
       ingestion-role:
         condition: service_completed_successfully
+
+  # ── Profile `kafka`: SDK → ingestion server → Kafka → warehouse delivery → your own Postgres ──
+  kafka:
+    image: apache/kafka:3.9.1 # official image; single-node KRaft (no ZooKeeper), plaintext inside the Docker network
+    profiles: [kafka]
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false' # topics are created explicitly below, as in production
+    healthcheck:
+      test: ['CMD-SHELL', '/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list']
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  kafka-topics:
+    # One-shot: the topics the ingestion server writes and warehouse delivery reads. Delivery doesn't
+    # create topics, and its retry topic needs the same partition count as the events topic.
+    image: apache/kafka:3.9.1
+    profiles: [kafka]
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        for t in flagsmith_warehouse_events external_warehouse_events external_warehouse_events_retry; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1
+        done
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  warehouse-db:
+    # Stands in for "your own" Postgres warehouse. In production this is your database; set WAREHOUSE_DB_* instead.
+    image: postgres:15.5-alpine
+    profiles: [kafka]
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${WAREHOUSE_ADMIN_PASSWORD:-change-me}
+      POSTGRES_DB: warehouse
+      WAREHOUSE_DB_PASSWORD: ${WAREHOUSE_DB_PASSWORD:-change-me}
+    volumes:
+      - whdata:/var/lib/postgresql/data
+      - ./kafka/warehouse-init:/docker-entrypoint-initdb.d:ro # Flagsmith's setup SQL: flagsmith_exp.events + user
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -d warehouse -U postgres']
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  delivery-role:
+    # One-shot: least-privilege Postgres role for warehouse delivery (reads targets, writes delivery status).
+    image: postgres:15.5-alpine
+    profiles: [kafka]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-password}
+    volumes:
+      - ./kafka/delivery-role.sql:/delivery-role.sql:ro
+    command: >-
+      psql -h postgres -U postgres -d flagsmith -v ON_ERROR_STOP=1
+      -v "delivery_password=${DELIVERY_DB_PASSWORD:-change-me}" -f /delivery-role.sql
+    depends_on:
+      # Run after the ingestion role: two concurrent GRANTs on the same database fail with
+      # "tuple concurrently updated".
+      ingestion-role:
+        condition: service_completed_successfully
+
+  ingestion-kafka:
+    # Flagsmith's ingestion server again, this time producing to Kafka. Events for environments with an
+    # external warehouse go to KAFKA_EXTERNAL_TOPIC, which warehouse delivery reads.
+    image: flagsmith/events-ingestion-api:0.6.0
+    profiles: [kafka]
+    restart: unless-stopped
+    environment:
+      SINK: kafka
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_AUTH: none
+      KAFKA_TOPIC: flagsmith_warehouse_events
+      KAFKA_EXTERNAL_TOPIC: external_warehouse_events
+      DATABASE_URL: postgresql://ingestion_server:${INGESTION_DB_PASSWORD:-change-me}@postgres:5432/flagsmith
+      LISTEN_ADDR: 0.0.0.0:8080
+    ports:
+      - 8080:8080
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+      ingestion-role:
+        condition: service_completed_successfully
+
+  warehouse-delivery:
+    # Flagsmith's warehouse delivery: reads events from Kafka and inserts them into each environment's warehouse.
+    image: flagsmith/warehouse-delivery:0.5.0
+    profiles: [kafka]
+    restart: unless-stopped
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_AUTH: none
+      DATABASE_URL: postgresql://warehouse_delivery:${DELIVERY_DB_PASSWORD:-change-me}@postgres:5432/flagsmith
+      WAREHOUSE_CREDENTIALS_SECRET: ${WAREHOUSE_CREDENTIALS_SECRET:-change-me} # must match the API, to decrypt connection passwords
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+      delivery-role:
+        condition: service_completed_successfully
+      warehouse-db:
+        condition: service_healthy
