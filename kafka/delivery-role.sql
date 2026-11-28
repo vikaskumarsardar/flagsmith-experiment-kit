@@ -9,7 +9,7 @@ BEGIN
 END
 $$;
 ALTER ROLE warehouse_delivery WITH LOGIN PASSWORD :'delivery_password';
-GRANT CONNECT ON DATABASE flagsmith TO warehouse_delivery;
+GRANT CONNECT ON DATABASE :"db_name" TO warehouse_delivery;
 GRANT USAGE ON SCHEMA public TO warehouse_delivery;
 GRANT SELECT ON experimentation_delivery_connections TO warehouse_delivery;
 GRANT SELECT, INSERT, UPDATE ON experimentation_warehousedeliverystatus TO warehouse_delivery;

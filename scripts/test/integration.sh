@@ -9,6 +9,9 @@
 #                                                               server → Kafka → warehouse delivery → your Postgres)
 #   TEST_WAREHOUSE=external-clickhouse npm run test:integration (path 2 into your own ClickHouse: profile
 #                                                               `kafka-clickhouse`)
+#   TEST_INFRA=managed TEST_WAREHOUSE=…   (any mode, with every bundled database, Kafka and warehouse container
+#                                          switched off (LOCAL_*=0) and replaced by stand-in "managed" services
+#                                          under other names: scripts/test/managed-infra.yml)
 #
 # Safe: it runs in a temporary copy under its own Docker Compose project, so your own
 # stack's data is never touched. It needs port 8000 free (`docker compose stop` first). The app runs
@@ -21,6 +24,12 @@ R=$TMP/kit
 export COMPOSE_PROJECT_NAME=fek-integration-test
 PORT=${TEST_APP_PORT:-3100}
 MODE=${TEST_WAREHOUSE:-local}
+INFRA=${TEST_INFRA:-bundled}
+case "$INFRA" in
+  bundled) ;;
+  managed) export COMPOSE_FILE=docker-compose.yml:scripts/test/managed-infra.yml ;;
+  *) echo "TEST_INFRA must be bundled or managed"; exit 2 ;;
+esac
 case "$MODE" in
   local) ;;
   clickhouse) export COMPOSE_PROFILES=clickhouse ;;
@@ -63,7 +72,7 @@ done
 # Only now: from here on, anything on our app port is ours to stop.
 trap cleanup EXIT
 
-echo "== 1. Fresh copy → install → bootstrap → setup → production build   [warehouse: $MODE]"
+echo "== 1. Fresh copy → install → bootstrap → setup → production build   [warehouse: $MODE, infra: $INFRA]"
 (cd "$ROOT" && git ls-files -co --exclude-standard -z | tar --null -T - -cf -) | (mkdir -p "$R" && cd "$R" && tar -xf -)
 cd "$R" && cp .env.example .env
 if [ "$MODE" = clickhouse ]; then   # the README's "Going to production → path 1" settings
@@ -83,15 +92,47 @@ fi
 if [ "$MODE" != local ]; then
   sed "s|^FLAGSMITH_EVENTS_URL=.*|FLAGSMITH_EVENTS_URL=http://localhost:8080/|" .env > "$TMP/env" && mv "$TMP/env" .env
 fi
+# Where Flagsmith's own database and the warehouse live, and who to query them as.
+FS_DB=postgres; FS_DB_USER=postgres; FS_DB_NAME=flagsmith; WH_SCHEMA=flagsmith_exp
+CH=clickhouse; CH_USER=flagsmith; WH_PG=warehouse-db; WH_PG_ADMIN=postgres; WH_PG_DB=warehouse
+WH_CH=warehouse-clickhouse; WH_CH_ADMIN=admin
+if [ "$INFRA" = managed ]; then   # README → Going to production → Managed services
+  FS_DB=remote-flagsmith-db; FS_DB_USER=fsadmin; FS_DB_NAME=flagsmith_prod
+  { echo "LOCAL_POSTGRES=0"; echo "FLAGSMITH_DB_HOST=$FS_DB"; echo "FLAGSMITH_DB_USER=$FS_DB_USER"; echo "FLAGSMITH_DB_NAME=$FS_DB_NAME"
+    echo "LOCAL_KAFKA=0"; echo "KAFKA_BOOTSTRAP_SERVERS=remote-kafka:9092"; echo "LOCAL_WAREHOUSE=0"; } >> .env
+  case "$MODE" in
+    clickhouse) CH=remote-clickhouse; CH_USER=chingest
+      grep -v '^EXPERIMENTATION_CLICKHOUSE_URL=' .env > "$TMP/env" && mv "$TMP/env" .env
+      { echo "LOCAL_CLICKHOUSE=0"; echo "INGESTION_CLICKHOUSE_URL=http://$CH:8123"; echo "INGESTION_CLICKHOUSE_USER=$CH_USER"
+        echo "EXPERIMENTATION_CLICKHOUSE_URL=clickhouse://$CH_USER:$CHPW@$CH:9000/flagsmith_exp"; } >> .env ;;
+    external-postgres) WH_PG=remote-warehouse-db; WH_PG_ADMIN=whadmin; WH_PG_DB=analytics; WH_SCHEMA=experiments
+      { echo "WAREHOUSE_DB_HOST=$WH_PG"; echo "WAREHOUSE_DB_ADMIN_USER=$WH_PG_ADMIN"; echo "WAREHOUSE_DB_NAME=$WH_PG_DB"
+        echo "WAREHOUSE_DB_USER=fs_events"; echo "WAREHOUSE_DB_SCHEMA=$WH_SCHEMA"; } >> .env ;;
+    external-clickhouse) WH_CH=remote-warehouse-ch; WH_CH_ADMIN=chadmin
+      { echo "WAREHOUSE_CH_HOST=$WH_CH"; echo "WAREHOUSE_CH_ADMIN_USER=$WH_CH_ADMIN"; echo "WAREHOUSE_CH_USER=fs_events"; } >> .env ;;
+  esac
+fi
 # Distinct visitors with an exposure in the pipeline's warehouse (where the results are computed from).
 warehouse_exposures(){
-  local q="SELECT count(DISTINCT identifier) FROM flagsmith_exp.events WHERE event = '\$flag_exposure'"
+  local q="SELECT count(DISTINCT identifier) FROM $WH_SCHEMA.events WHERE event = '\$flag_exposure'"
   case "$MODE" in
-    clickhouse) docker compose exec -T clickhouse clickhouse-client --user flagsmith --password "$CLICKHOUSE_PASSWORD" --query "$q" ;;
-    external-postgres) docker compose exec -T warehouse-db psql -U postgres -d warehouse -Atc "$q" ;;
-    external-clickhouse) docker compose exec -T warehouse-clickhouse clickhouse-client --user admin --password "$WAREHOUSE_CH_ADMIN_PASSWORD" --query "$q" ;;
+    clickhouse) docker compose exec -T $CH clickhouse-client --user $CH_USER --password "$CLICKHOUSE_PASSWORD" --query "$q" ;;
+    external-postgres) docker compose exec -T $WH_PG psql -U $WH_PG_ADMIN -d $WH_PG_DB -Atc "$q" ;;
+    external-clickhouse) docker compose exec -T $WH_CH clickhouse-client --user $WH_CH_ADMIN --password "$WAREHOUSE_CH_ADMIN_PASSWORD" --query "$q" ;;
   esac; }
 check "compose up" docker compose up -d
+if [ "$INFRA" = managed ]; then
+  # Your own warehouse starts empty: the setup job creates Flagsmith's table, user and grants (retried while it boots).
+  setup_wh(){ for _ in $(seq 1 30); do docker compose run --rm "$1" > "$TMP/whsetup" 2>&1 && return 0; sleep 2; done; return 1; }
+  case "$MODE" in
+    external-postgres) setup_wh warehouse-setup-postgres && setup_wh warehouse-setup-postgres \
+      && ok "warehouse-setup-postgres prepares the empty warehouse (and is safe to re-run)" || bad "warehouse setup" "$(tail -3 "$TMP/whsetup")" ;;
+    external-clickhouse) setup_wh warehouse-setup-clickhouse && setup_wh warehouse-setup-clickhouse \
+      && ok "warehouse-setup-clickhouse prepares the empty warehouse (and is safe to re-run)" || bad "warehouse setup" "$(tail -3 "$TMP/whsetup")" ;;
+  esac
+  BUNDLED=$(docker compose ps -a --services | grep -xE 'postgres|kafka|clickhouse|warehouse-db|warehouse-clickhouse' | tr '\n' ' ')
+  [ -z "$BUNDLED" ] && ok "no bundled database, Kafka or warehouse container started (LOCAL_*=0)" || bad "LOCAL_*=0" "started: $BUNDLED"
+fi
 check "npm install" npm install
 npm run -s bootstrap > "$TMP/b1" 2>&1 && grep -q "status: connected" "$TMP/b1" && ok "bootstrap (warehouse connected)" || bad "bootstrap" "$(tail -2 "$TMP/b1")"
 set -a; . ./.env; set +a
@@ -144,7 +185,7 @@ N=$(doctor_json | exposures); EXPECT=$((TV + PAGE_VISITS))
 if [ "$MODE" != local ]; then
   WN=$(warehouse_exposures 2>&1)
   [ "$WN" = "$EXPECT" ] && ok "the $MODE warehouse holds every exposure ($WN visitors)" || bad "$MODE warehouse events" "warehouse=$WN expected=$EXPECT"
-  PG=$(docker compose exec -T postgres psql -U postgres -d flagsmith -Atc "select count(*) from experimentation_sdkexperimentationevent" 2>&1)
+  PG=$(docker compose exec -T $FS_DB psql -U $FS_DB_USER -d $FS_DB_NAME -Atc "select count(*) from experimentation_sdkexperimentationevent" 2>&1)
   [ "$PG" = 0 ] && ok "nothing written to the Postgres fallback (all events via the ingestion server)" || bad "Postgres fallback" "$PG events"
 fi
 

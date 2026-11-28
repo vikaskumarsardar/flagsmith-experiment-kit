@@ -1,0 +1,91 @@
+# Test-only overlay for `TEST_INFRA=managed` (scripts/test/integration.sh): stands in for the managed services a
+# production setup uses (RDS/Aurora, MSK, ClickHouse Cloud). The kit's own containers are switched off with
+# LOCAL_*=0 and every connection points here through .env. Hostnames, database names and users all differ from
+# the kit's defaults, so anything still hardcoded fails the test. The warehouses start EMPTY: their tables and
+# users come from the `warehouse-setup` jobs, exactly as on a real managed database.
+services:
+  remote-flagsmith-db:
+    image: postgres:15.5-alpine
+    environment:
+      POSTGRES_USER: fsadmin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: flagsmith_prod
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -d flagsmith_prod -U fsadmin']
+      interval: 2s
+      retries: 30
+
+  remote-kafka:
+    image: apache/kafka:3.9.1
+    profiles: [kafka, kafka-clickhouse]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://remote-kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@remote-kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+    healthcheck:
+      test: ['CMD-SHELL', '/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list']
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  remote-clickhouse:   # path 1: the ClickHouse Flagsmith and the ingestion server use
+    image: clickhouse/clickhouse-server:25.8
+    profiles: [clickhouse]
+    environment:
+      CLICKHOUSE_USER: chingest
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      # README: on your own ClickHouse, run clickhouse/init/01-events.sql once.
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro   # relative to the project dir (the first compose file)
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ['CMD-SHELL', 'clickhouse-client --user chingest --password "$$CLICKHOUSE_PASSWORD" --query "SELECT 1 FROM flagsmith_exp.events LIMIT 1"']
+      interval: 3s
+      retries: 40
+
+  remote-warehouse-db:   # path 2: your own Postgres, empty
+    image: postgres:15.5-alpine
+    profiles: [kafka]
+    environment:
+      POSTGRES_USER: whadmin
+      POSTGRES_PASSWORD: ${WAREHOUSE_ADMIN_PASSWORD}
+      POSTGRES_DB: analytics
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -d analytics -U whadmin']
+      interval: 2s
+      retries: 30
+
+  remote-warehouse-ch:   # path 2: your own ClickHouse, empty
+    image: clickhouse/clickhouse-server:25.8
+    profiles: [kafka-clickhouse]
+    environment:
+      CLICKHOUSE_USER: chadmin
+      CLICKHOUSE_PASSWORD: ${WAREHOUSE_CH_ADMIN_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ['CMD-SHELL', 'clickhouse-client --user chadmin --password "$$CLICKHOUSE_PASSWORD" --query "SELECT 1"']
+      interval: 3s
+      retries: 40
+
+  # The bundled containers are off (LOCAL_*=0), so wait for the remote ones instead.
+  migrate-db:
+    depends_on:
+      remote-flagsmith-db: { condition: service_healthy }
+  kafka-topics:
+    depends_on:
+      remote-kafka: { condition: service_healthy }
+  ingestion:
+    depends_on:
+      remote-clickhouse: { condition: service_healthy }

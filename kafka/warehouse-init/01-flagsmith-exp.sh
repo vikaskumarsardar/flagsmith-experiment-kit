@@ -1,11 +1,18 @@
 #!/bin/sh
-# "Your own" Postgres warehouse for the `kafka` compose profile. Runs once, when its volume is created.
+# Flagsmith's Postgres warehouse setup: the events table, Flagsmith's user and its grants.
+# Runs in two places:
+#   - the stand-in `warehouse-db` (profile kafka), once, when its volume is created;
+#   - `docker compose run --rm warehouse-setup-postgres`, against your own database (PGHOST etc. set by compose).
 # The SQL is Flagsmith's own setup script from docs/experimentation/connect-a-warehouse/postgresql.md:
 # Flagsmith doesn't create or alter this table, so the columns and types must stay exactly like this.
+# Idempotent: a re-run only resets the user's password.
 set -e
-psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v wh_password="$WAREHOUSE_DB_PASSWORD" <<'SQL'
-CREATE SCHEMA IF NOT EXISTS flagsmith_exp;
-CREATE TABLE IF NOT EXISTS flagsmith_exp.events (
+psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  -v wh_user="${WAREHOUSE_DB_USER:-flagsmith_warehouse}" -v wh_schema="${WAREHOUSE_DB_SCHEMA:-flagsmith_exp}" \
+  -v wh_password="$WAREHOUSE_DB_PASSWORD" <<'SQL'
+CREATE SCHEMA IF NOT EXISTS :"wh_schema";
+SET search_path TO :"wh_schema";
+CREATE TABLE IF NOT EXISTS events (
   environment_key TEXT NOT NULL,
   event           TEXT NOT NULL,
   feature_name    TEXT,
@@ -18,10 +25,11 @@ CREATE TABLE IF NOT EXISTS flagsmith_exp.events (
   sdk_language    TEXT,
   sdk_version     TEXT
 );
-CREATE INDEX IF NOT EXISTS events_env_event_feature_ts ON flagsmith_exp.events (environment_key, event, feature_name, timestamp);
-CREATE INDEX IF NOT EXISTS events_env_event_identifier_ts ON flagsmith_exp.events (environment_key, event, identifier, timestamp);
+CREATE INDEX IF NOT EXISTS events_env_event_feature_ts ON events (environment_key, event, feature_name, timestamp);
+CREATE INDEX IF NOT EXISTS events_env_event_identifier_ts ON events (environment_key, event, identifier, timestamp);
 -- The dedicated user Flagsmith (results) and warehouse delivery (inserts) connect as.
-CREATE USER flagsmith_warehouse PASSWORD :'wh_password';
-GRANT USAGE ON SCHEMA flagsmith_exp TO flagsmith_warehouse;
-GRANT SELECT, INSERT ON flagsmith_exp.events TO flagsmith_warehouse;
+SELECT format('CREATE USER %I', :'wh_user') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'wh_user') \gexec
+ALTER USER :"wh_user" PASSWORD :'wh_password';
+GRANT USAGE ON SCHEMA :"wh_schema" TO :"wh_user";
+GRANT SELECT, INSERT ON events TO :"wh_user";
 SQL

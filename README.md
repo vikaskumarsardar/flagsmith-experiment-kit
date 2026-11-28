@@ -243,7 +243,7 @@ npm run setup && npm run dev
 npm run traffic && npm run doctor      # doctor: "Your Postgres warehouse connected (your Postgres via Kafka)"
 ```
 
-**Using your real database instead:** run Flagsmith's setup SQL ([`kafka/warehouse-init/01-flagsmith-exp.sh`](kafka/warehouse-init/01-flagsmith-exp.sh) holds the same statements) on it, and set `WAREHOUSE_DB_HOST`, `WAREHOUSE_DB_PORT`, `WAREHOUSE_DB_NAME`, `WAREHOUSE_DB_SCHEMA`, `WAREHOUSE_DB_USER`, `WAREHOUSE_DB_PASSWORD` and `WAREHOUSE_DB_SSLMODE` (for example `require`). The database must be reachable from both the Flagsmith API and warehouse delivery. These settings only change what Flagsmith connects to. The bundled stand-in `warehouse-db` keeps its defaults, still starts with the profile, and warehouse delivery waits for it to be healthy. After fixing a wrong setting, re-run `npm run bootstrap` and it updates the connection. The **host** can't be changed (a Flagsmith rule), so for a wrong host remove the connection in the dashboard first.
+**Using your real database instead** (RDS, Aurora, Cloud SQL…): see [Managed services](#managed-services-rds--aurora-msk-clickhouse-cloud) below. In short: set `WAREHOUSE_DB_*` and `LOCAL_WAREHOUSE=0`, then `docker compose run --rm warehouse-setup-postgres` creates Flagsmith's table, user and grants in it. After fixing a wrong setting, re-run `npm run bootstrap` and it updates the connection. The **host** can't be changed (a Flagsmith rule), so for a wrong host remove the connection in the dashboard first.
 
 Check where events went:
 ```bash
@@ -272,13 +272,71 @@ npm run bootstrap        # connection verified, then one check event goes all th
 npm run setup && npm run dev && npm run traffic && npm run doctor
 ```
 
-**Using your real ClickHouse:** create the table and user from Flagsmith's [ClickHouse docs](https://docs.flagsmith.com/experimentation/connect-clickhouse), and **also grant `CREATE TEMPORARY TABLE ON *.*`**. Warehouse delivery inserts with ClickHouse's `input()` table function, which needs that privilege, and Flagsmith's documented grants don't include it. Without it every delivery fails with `ACCESS_DENIED (code 497)`. We found this while testing; see [`kafka/warehouse-clickhouse-init/02-flagsmith-user.sh`](kafka/warehouse-clickhouse-init/02-flagsmith-user.sh). Then set `WAREHOUSE_CH_HOST`, `WAREHOUSE_CH_PORT` (the HTTP(S) port, usually `8443`), `WAREHOUSE_CH_DATABASE`, `WAREHOUSE_CH_USER`, `WAREHOUSE_CH_PASSWORD` and `WAREHOUSE_CH_SECURE=true`.
+**Using your real ClickHouse** (ClickHouse Cloud or your own cluster): set `WAREHOUSE_CH_*` and `LOCAL_WAREHOUSE=0`, then `docker compose run --rm warehouse-setup-clickhouse` creates the table, user and grants ([Managed services](#managed-services-rds--aurora-msk-clickhouse-cloud) below). If you set it up by hand from Flagsmith's [ClickHouse docs](https://docs.flagsmith.com/experimentation/connect-clickhouse), **also grant `CREATE TEMPORARY TABLE ON *.*`**. Warehouse delivery inserts with ClickHouse's `input()` table function, which needs that privilege, and Flagsmith's documented grants don't include it. Without it every delivery fails with `ACCESS_DENIED (code 497)`. We found this while testing; see [`kafka/warehouse-clickhouse-init/02-flagsmith-user.sh`](kafka/warehouse-clickhouse-init/02-flagsmith-user.sh).
 
 Tested: `TEST_WAREHOUSE=external-clickhouse npm run test:integration`.
 
 **Other warehouses:** Flagsmith's warehouse delivery (0.5.0) also writes to **Databricks**, which works with this same pipeline if you connect it in the dashboard, but needs a Databricks account, so the kit doesn't test it. **Snowflake** appears in Flagsmith's API but has no delivery support or docs yet, so it can't receive events today.
 
 *Pick one profile at a time: all pipelines publish the ingestion server on port 8080.*
+
+### Managed services (RDS / Aurora, MSK, ClickHouse Cloud)
+
+Nothing in the compose file is tied to a bundled container. Every connection reads its address from `.env`, and each bundled container has a `LOCAL_*` switch: set it to `0` and that container no longer starts. Defaults are the bundled containers, so leaving these unset changes nothing.
+
+| You bring | Set in `.env` | Then |
+|---|---|---|
+| **Flagsmith's own database** (RDS / Aurora PostgreSQL) | `FLAGSMITH_DB_HOST`, `FLAGSMITH_DB_PORT`, `FLAGSMITH_DB_NAME`, `FLAGSMITH_DB_USER`, `POSTGRES_PASSWORD`, `FLAGSMITH_DB_SSLMODE=require`, `LOCAL_POSTGRES=0` | `migrate-db` creates Flagsmith's tables; the role jobs add the ingestion and delivery roles. The user needs `CREATEROLE` (the RDS master user has it) |
+| **Kafka** (Amazon MSK) | `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_AUTH=scram`, `KAFKA_USERNAME`, `KAFKA_PASSWORD`, `KAFKA_REPLICATION_FACTOR=3`, `LOCAL_KAFKA=0` | `kafka-topics` creates the three topics on your cluster. `scram` is SASL/SCRAM-SHA-512 over TLS, which MSK serves on port 9096 (per Flagsmith's ingestion-server README) |
+| **Path 1 ClickHouse** (ClickHouse Cloud) | `INGESTION_CLICKHOUSE_URL` (its HTTP interface, as `http://<host>:8123` in the bundled setup), `INGESTION_CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `EXPERIMENTATION_CLICKHOUSE_URL`, `LOCAL_CLICKHOUSE=0` | Run [`clickhouse/init/01-events.sql`](clickhouse/init/01-events.sql) on it once (any ClickHouse client or the Cloud SQL console) |
+| **Path 2 Postgres warehouse** (RDS / Aurora) | `WAREHOUSE_DB_*`, `WAREHOUSE_DB_ADMIN_USER`, `WAREHOUSE_ADMIN_PASSWORD`, `LOCAL_WAREHOUSE=0` | `docker compose run --rm warehouse-setup-postgres` |
+| **Path 2 ClickHouse warehouse** (ClickHouse Cloud) | `WAREHOUSE_CH_*`, `WAREHOUSE_CH_ADMIN_USER`, `WAREHOUSE_CH_ADMIN_PASSWORD`, `WAREHOUSE_CH_NATIVE_PORT=9440`, `LOCAL_WAREHOUSE=0` | `docker compose run --rm warehouse-setup-clickhouse` |
+
+The two `warehouse-setup-*` jobs run exactly the SQL the stand-in warehouses run on first start, so what you test locally is what you get in production. They're safe to re-run: a re-run only resets the user's password.
+
+Example, Path 2 with every service managed:
+```bash
+# .env, on top of the Path 2 settings above
+LOCAL_POSTGRES=0
+FLAGSMITH_DB_HOST=flagsmith.xxxx.ap-south-1.rds.amazonaws.com
+FLAGSMITH_DB_USER=flagsmith_admin
+FLAGSMITH_DB_SSLMODE=require
+LOCAL_KAFKA=0
+KAFKA_BOOTSTRAP_SERVERS=b-1.xxxx.kafka.ap-south-1.amazonaws.com:9096,b-2.xxxx.kafka.ap-south-1.amazonaws.com:9096
+KAFKA_AUTH=scram
+KAFKA_USERNAME=flagsmith
+KAFKA_PASSWORD=<from Secrets Manager>
+KAFKA_REPLICATION_FACTOR=3
+LOCAL_WAREHOUSE=0
+WAREHOUSE_DB_HOST=analytics.xxxx.ap-south-1.rds.amazonaws.com
+WAREHOUSE_DB_NAME=analytics
+WAREHOUSE_DB_ADMIN_USER=analytics_admin
+WAREHOUSE_DB_SSLMODE=require
+```
+```bash
+docker compose run --rm warehouse-setup-postgres   # once: Flagsmith's table, user and grants in your warehouse
+docker compose --profile kafka up -d               # now only Flagsmith, the ingestion server and warehouse delivery run here
+npm run bootstrap && npm run setup                 # unchanged
+```
+
+Things to know:
+- **Network:** the Flagsmith API and warehouse delivery both connect to the warehouse (the API reads results, delivery writes events), so its security group must allow both. The ingestion server and delivery also need Kafka and Flagsmith's database.
+- **Passwords go inside connection URLs:** use URL-safe ones (`openssl rand -hex 16`) or percent-encode them.
+- **Secrets:** everything is read from environment variables, so any secrets manager that injects them (ECS task secrets, Kubernetes secrets, Doppler…) works without changes.
+
+Tested: `TEST_INFRA=managed TEST_WAREHOUSE=<mode> npm run test:integration` switches every bundled database, Kafka and warehouse container off and runs the whole suite against stand-in "managed" services under different hostnames, database names and users ([`scripts/test/managed-infra.yml`](scripts/test/managed-infra.yml)), with empty warehouses prepared by the setup jobs. **Not tested:** real AWS services, and `KAFKA_AUTH=scram` (it needs a SCRAM + TLS broker; the setting is passed straight to Flagsmith's images, which document it for MSK).
+
+### What the kit leaves to you
+
+The kit makes every piece swappable and tested. Running it at scale is still your platform's job:
+
+| | The kit | Production |
+|---|---|---|
+| Kafka | single broker, replication 1 | 3+ brokers or MSK, `KAFKA_REPLICATION_FACTOR=3` |
+| Hosting | Docker Compose on one machine | ECS / Kubernetes ([Flagsmith's Helm chart](https://github.com/Flagsmith/flagsmith-charts)); the same images and environment variables |
+| Encryption | warehouse connections: `*_SSLMODE` / `WAREHOUSE_CH_SECURE`; Kafka: `KAFKA_AUTH=scram` (TLS) | the same, plus TLS in front of the Flagsmith API and ingestion server (load balancer) |
+| Backups, monitoring | none | managed-database snapshots; alert on the ingestion server's `/health` and warehouse delivery's logs |
+| `DJANGO_ALLOWED_HOSTS` | `*` | your domain |
 
 **Why the events-URL workaround exists:** the SDKs are built for the ingestion server, whose endpoint is `/v1/events` with no trailing slash. Flagsmith's API has a separate fallback endpoint for the "Flagsmith database" mode at `/api/v1/events/`, with a slash. The kit's default `eventsApiUrl` bridges the two (see `shared/self-hosted.ts`). With a real ingestion server you don't need it, and `FLAGSMITH_EVENTS_URL` bypasses it.
 
@@ -305,7 +363,11 @@ npm run test:integration    # end-to-end, about 8 min (waits once for Flagsmith'
 TEST_WAREHOUSE=clickhouse npm run test:integration          # the same checks on Path 1 (ingestion server → ClickHouse)
 TEST_WAREHOUSE=external-postgres npm run test:integration   # the same checks on Path 2 (Kafka → warehouse delivery → your Postgres)
 TEST_WAREHOUSE=external-clickhouse npm run test:integration # Path 2 into your own ClickHouse
+TEST_INFRA=managed TEST_WAREHOUSE=external-postgres npm run test:integration  # any mode, with every bundled database,
+                                                            # Kafka and warehouse container off (Managed services)
 ```
+
+Latest results: local 36/36, Path 1 38/38, Path 2 Postgres 40/40, Path 2 ClickHouse 40/40; on managed services 37/37, 39/39, 42/42, 42/42.
 
 The integration test copies the repo into a temporary folder and runs the whole kit under its own Docker Compose project, so it never touches your stack's data. Stop your stack first (`docker compose stop`), because it needs port 8000. The test's app runs on port 3100, so your own `npm run dev` can keep running. Works on Linux and macOS.
 It covers 36 checks:

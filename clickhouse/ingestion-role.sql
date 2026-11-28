@@ -9,6 +9,6 @@ BEGIN
 END
 $$;
 ALTER ROLE ingestion_server WITH LOGIN PASSWORD :'ingestion_password';
-GRANT CONNECT ON DATABASE flagsmith TO ingestion_server;
+GRANT CONNECT ON DATABASE :"db_name" TO ingestion_server;
 GRANT USAGE ON SCHEMA public TO ingestion_server;
 GRANT SELECT ON experimentation_environment_keys TO ingestion_server;

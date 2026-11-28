@@ -8,11 +8,19 @@
 #   docker compose --profile kafka up -d        # path 2: ingestion server → Kafka → warehouse delivery → your Postgres
 #   docker compose --profile kafka-clickhouse up -d   # path 2 with your own ClickHouse instead of Postgres
 # Each needs a few settings in .env, described in the README.
+#
+# Managed services (README → Going to production → Managed services): every connection below reads its address
+# from .env, so Flagsmith's database, Kafka and the warehouses can be RDS/Aurora, MSK, ClickHouse Cloud and so on.
+# Set the matching LOCAL_*=0 to stop starting the bundled container you replaced:
+#   LOCAL_POSTGRES  (FLAGSMITH_DB_*)   LOCAL_KAFKA (KAFKA_*)   LOCAL_CLICKHOUSE (INGESTION_CLICKHOUSE_URL)
+#   LOCAL_WAREHOUSE (WAREHOUSE_DB_* / WAREHOUSE_CH_*)
 
 x-flagsmith-image: &flagsmith-image docker.flagsmith.com/flagsmith/flagsmith:${FLAGSMITH_VERSION:-2.295.2}
 
 x-flagsmith-env: &flagsmith-env
-  DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@postgres:5432/flagsmith
+  # Flagsmith's own Postgres: the bundled `postgres` service, or yours (FLAGSMITH_DB_*, then LOCAL_POSTGRES=0).
+  # The ingestion server and warehouse delivery read the same database with their own least-privilege roles.
+  DATABASE_URL: postgresql://${FLAGSMITH_DB_USER:-postgres}:${POSTGRES_PASSWORD:-password}@${FLAGSMITH_DB_HOST:-postgres}:${FLAGSMITH_DB_PORT:-5432}/${FLAGSMITH_DB_NAME:-flagsmith}?sslmode=${FLAGSMITH_DB_SSLMODE:-prefer}
   USE_POSTGRES_FOR_ANALYTICS: 'true'
   ENVIRONMENT: production
   DJANGO_ALLOWED_HOSTS: '*' # local use only; restrict for real deployments
@@ -26,6 +34,14 @@ x-flagsmith-env: &flagsmith-env
   # Empty = off (the default local setup doesn't use ClickHouse).
   EXPERIMENTATION_CLICKHOUSE_URL: ${EXPERIMENTATION_CLICKHOUSE_URL:-}
 
+# Kafka, for the ingestion server and warehouse delivery: the bundled single broker, or yours (KAFKA_*, then
+# LOCAL_KAFKA=0). KAFKA_AUTH=scram is SASL/SCRAM-SHA-512 over TLS, as Amazon MSK serves on port 9096.
+x-kafka-env: &kafka-env
+  KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+  KAFKA_AUTH: ${KAFKA_AUTH:-none}
+  KAFKA_USERNAME: ${KAFKA_USERNAME:-}
+  KAFKA_PASSWORD: ${KAFKA_PASSWORD:-}
+
 volumes:
   pgdata:
   chdata:
@@ -36,13 +52,15 @@ services:
   postgres:
     image: postgres:15.5-alpine
     restart: unless-stopped
+    scale: ${LOCAL_POSTGRES:-1} # 0 when FLAGSMITH_DB_* points at your own database
     environment:
+      POSTGRES_USER: ${FLAGSMITH_DB_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
-      POSTGRES_DB: flagsmith
+      POSTGRES_DB: ${FLAGSMITH_DB_NAME:-flagsmith}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -d flagsmith -U postgres']
+      test: ['CMD-SHELL', 'pg_isready -d "$$POSTGRES_DB" -U "$$POSTGRES_USER"']
       interval: 2s
       timeout: 2s
       retries: 20
@@ -58,6 +76,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        required: false # skipped with LOCAL_POSTGRES=0
 
   flagsmith:
     image: *flagsmith-image
@@ -86,6 +105,7 @@ services:
     image: clickhouse/clickhouse-server:25.8 # the version Flagsmith's ingestion-server CI tests against
     profiles: [clickhouse]
     restart: unless-stopped
+    scale: ${LOCAL_CLICKHOUSE:-1} # 0 when INGESTION_CLICKHOUSE_URL points at your own ClickHouse
     environment:
       CLICKHOUSE_USER: flagsmith
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change-me}
@@ -106,11 +126,16 @@ services:
     image: postgres:15.5-alpine
     profiles: [clickhouse, kafka, kafka-clickhouse]
     environment:
+      PGHOST: ${FLAGSMITH_DB_HOST:-postgres}
+      PGPORT: ${FLAGSMITH_DB_PORT:-5432}
+      PGDATABASE: ${FLAGSMITH_DB_NAME:-flagsmith}
+      PGUSER: ${FLAGSMITH_DB_USER:-postgres}
       PGPASSWORD: ${POSTGRES_PASSWORD:-password}
+      PGSSLMODE: ${FLAGSMITH_DB_SSLMODE:-prefer}
     volumes:
       - ./clickhouse/ingestion-role.sql:/ingestion-role.sql:ro
     command: >-
-      psql -h postgres -U postgres -d flagsmith -v ON_ERROR_STOP=1
+      psql -v ON_ERROR_STOP=1 -v "db_name=${FLAGSMITH_DB_NAME:-flagsmith}"
       -v "ingestion_password=${INGESTION_DB_PASSWORD:-change-me}" -f /ingestion-role.sql
     depends_on:
       migrate-db:
@@ -123,17 +148,18 @@ services:
     restart: unless-stopped
     environment:
       SINK: clickhouse
-      CLICKHOUSE_URL: http://clickhouse:8123
-      CLICKHOUSE_USER: flagsmith
+      CLICKHOUSE_URL: ${INGESTION_CLICKHOUSE_URL:-http://clickhouse:8123} # HTTP(S) interface
+      CLICKHOUSE_USER: ${INGESTION_CLICKHOUSE_USER:-flagsmith}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change-me}
       CLICKHOUSE_DATABASE: flagsmith_exp
-      DATABASE_URL: postgresql://ingestion_server:${INGESTION_DB_PASSWORD:-change-me}@postgres:5432/flagsmith
+      DATABASE_URL: postgresql://ingestion_server:${INGESTION_DB_PASSWORD:-change-me}@${FLAGSMITH_DB_HOST:-postgres}:${FLAGSMITH_DB_PORT:-5432}/${FLAGSMITH_DB_NAME:-flagsmith}?sslmode=${FLAGSMITH_DB_SSLMODE:-prefer}
       LISTEN_ADDR: 0.0.0.0:8080
     ports:
       - 8080:8080
     depends_on:
       clickhouse:
         condition: service_healthy
+        required: false # skipped with LOCAL_CLICKHOUSE=0
       ingestion-role:
         condition: service_completed_successfully
 
@@ -142,6 +168,7 @@ services:
     image: apache/kafka:3.9.1 # official image; single-node KRaft (no ZooKeeper), plaintext inside the Docker network
     profiles: [kafka, kafka-clickhouse]
     restart: unless-stopped
+    scale: ${LOCAL_KAFKA:-1} # 0 when KAFKA_BOOTSTRAP_SERVERS points at your own cluster
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -163,32 +190,51 @@ services:
   kafka-topics:
     # One-shot: the topics the ingestion server writes and warehouse delivery reads. Delivery doesn't
     # create topics, and its retry topic needs the same partition count as the events topic.
+    # On your own cluster it uses the same KAFKA_* settings; production clusters want KAFKA_REPLICATION_FACTOR=3.
     image: apache/kafka:3.9.1
     profiles: [kafka, kafka-clickhouse]
+    environment:
+      <<: *kafka-env
+      KAFKA_PARTITIONS: ${KAFKA_PARTITIONS:-1}
+      KAFKA_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
     entrypoint: ['/bin/sh', '-c']
     command:
       - |
+        set -e
+        : > /tmp/client.properties
+        case "$$KAFKA_AUTH" in
+          none) ;;
+          scram) printf '%s\n' 'security.protocol=SASL_SSL' 'sasl.mechanism=SCRAM-SHA-512' \
+                   "sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username=\"$$KAFKA_USERNAME\" password=\"$$KAFKA_PASSWORD\";" \
+                   > /tmp/client.properties ;;
+          *) echo "KAFKA_AUTH must be none or scram (got $$KAFKA_AUTH)" >&2; exit 1 ;;
+        esac
         for t in flagsmith_warehouse_events external_warehouse_events external_warehouse_events_retry; do
-          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$$KAFKA_BOOTSTRAP_SERVERS" --command-config /tmp/client.properties \
+            --create --if-not-exists --topic $$t --partitions "$$KAFKA_PARTITIONS" --replication-factor "$$KAFKA_REPLICATION_FACTOR"
         done
     depends_on:
       kafka:
         condition: service_healthy
+        required: false # skipped with LOCAL_KAFKA=0
 
   warehouse-db:
     # Stands in for "your own" Postgres warehouse. In production this is your database; set WAREHOUSE_DB_* instead.
     image: postgres:15.5-alpine
     profiles: [kafka]
     restart: unless-stopped
+    scale: ${LOCAL_WAREHOUSE:-1} # 0 when WAREHOUSE_DB_HOST points at your own database
     environment:
       POSTGRES_PASSWORD: ${WAREHOUSE_ADMIN_PASSWORD:-change-me}
-      POSTGRES_DB: warehouse
+      POSTGRES_DB: ${WAREHOUSE_DB_NAME:-warehouse}
+      WAREHOUSE_DB_USER: ${WAREHOUSE_DB_USER:-flagsmith_warehouse}
+      WAREHOUSE_DB_SCHEMA: ${WAREHOUSE_DB_SCHEMA:-flagsmith_exp}
       WAREHOUSE_DB_PASSWORD: ${WAREHOUSE_DB_PASSWORD:-change-me}
     volumes:
       - whdata:/var/lib/postgresql/data
       - ./kafka/warehouse-init:/docker-entrypoint-initdb.d:ro # Flagsmith's setup SQL: flagsmith_exp.events + user
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -d warehouse -U postgres']
+      test: ['CMD-SHELL', 'pg_isready -d "$$POSTGRES_DB" -U postgres']
       interval: 2s
       timeout: 2s
       retries: 20
@@ -198,11 +244,16 @@ services:
     image: postgres:15.5-alpine
     profiles: [kafka, kafka-clickhouse]
     environment:
+      PGHOST: ${FLAGSMITH_DB_HOST:-postgres}
+      PGPORT: ${FLAGSMITH_DB_PORT:-5432}
+      PGDATABASE: ${FLAGSMITH_DB_NAME:-flagsmith}
+      PGUSER: ${FLAGSMITH_DB_USER:-postgres}
       PGPASSWORD: ${POSTGRES_PASSWORD:-password}
+      PGSSLMODE: ${FLAGSMITH_DB_SSLMODE:-prefer}
     volumes:
       - ./kafka/delivery-role.sql:/delivery-role.sql:ro
     command: >-
-      psql -h postgres -U postgres -d flagsmith -v ON_ERROR_STOP=1
+      psql -v ON_ERROR_STOP=1 -v "db_name=${FLAGSMITH_DB_NAME:-flagsmith}"
       -v "delivery_password=${DELIVERY_DB_PASSWORD:-change-me}" -f /delivery-role.sql
     depends_on:
       # Run after the ingestion role: two concurrent GRANTs on the same database fail with
@@ -217,12 +268,11 @@ services:
     profiles: [kafka, kafka-clickhouse]
     restart: unless-stopped
     environment:
+      <<: *kafka-env
       SINK: kafka
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      KAFKA_AUTH: none
       KAFKA_TOPIC: flagsmith_warehouse_events
       KAFKA_EXTERNAL_TOPIC: external_warehouse_events
-      DATABASE_URL: postgresql://ingestion_server:${INGESTION_DB_PASSWORD:-change-me}@postgres:5432/flagsmith
+      DATABASE_URL: postgresql://ingestion_server:${INGESTION_DB_PASSWORD:-change-me}@${FLAGSMITH_DB_HOST:-postgres}:${FLAGSMITH_DB_PORT:-5432}/${FLAGSMITH_DB_NAME:-flagsmith}?sslmode=${FLAGSMITH_DB_SSLMODE:-prefer}
       LISTEN_ADDR: 0.0.0.0:8080
     ports:
       - 8080:8080
@@ -238,9 +288,8 @@ services:
     profiles: [kafka, kafka-clickhouse]
     restart: unless-stopped
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      KAFKA_AUTH: none
-      DATABASE_URL: postgresql://warehouse_delivery:${DELIVERY_DB_PASSWORD:-change-me}@postgres:5432/flagsmith
+      <<: *kafka-env
+      DATABASE_URL: postgresql://warehouse_delivery:${DELIVERY_DB_PASSWORD:-change-me}@${FLAGSMITH_DB_HOST:-postgres}:${FLAGSMITH_DB_PORT:-5432}/${FLAGSMITH_DB_NAME:-flagsmith}?sslmode=${FLAGSMITH_DB_SSLMODE:-prefer}
       WAREHOUSE_CREDENTIALS_SECRET: ${WAREHOUSE_CREDENTIALS_SECRET:-change-me} # must match the API, to decrypt connection passwords
     depends_on:
       kafka-topics:
@@ -261,10 +310,12 @@ services:
     image: clickhouse/clickhouse-server:25.8
     profiles: [kafka-clickhouse]
     restart: unless-stopped
+    scale: ${LOCAL_WAREHOUSE:-1} # 0 when WAREHOUSE_CH_HOST points at your own ClickHouse
     environment:
       CLICKHOUSE_USER: admin
       CLICKHOUSE_PASSWORD: ${WAREHOUSE_CH_ADMIN_PASSWORD:-change-me}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      WAREHOUSE_CH_USER: ${WAREHOUSE_CH_USER:-flagsmith_warehouse}
       WAREHOUSE_CH_PASSWORD: ${WAREHOUSE_CH_PASSWORD:-change-me}
     volumes:
       - whchdata:/var/lib/clickhouse
@@ -275,7 +326,45 @@ services:
       nofile: { soft: 262144, hard: 262144 }
     healthcheck:
       # healthy only once the init scripts have created Flagsmith's user
-      test: ['CMD-SHELL', 'clickhouse-client --user admin --password "$$CLICKHOUSE_PASSWORD" --query "SELECT count() FROM system.users WHERE name = ''flagsmith_warehouse''" | grep -qx 1']
+      test: ['CMD-SHELL', 'clickhouse-client --user admin --password "$$CLICKHOUSE_PASSWORD" --query "SELECT count() FROM system.users WHERE name = ''$$WAREHOUSE_CH_USER''" | grep -qx 1']
       interval: 3s
       timeout: 3s
       retries: 40
+
+  # ── Profile `warehouse-setup`: one-shot jobs that prepare YOUR warehouse (RDS/Aurora, ClickHouse Cloud…) ──
+  # Same SQL as the stand-ins run on first start: Flagsmith's events table, its user and the grants.
+  #   docker compose run --rm warehouse-setup-postgres     # WAREHOUSE_DB_* + WAREHOUSE_DB_ADMIN_USER/PASSWORD
+  #   docker compose run --rm warehouse-setup-clickhouse   # WAREHOUSE_CH_* + WAREHOUSE_CH_ADMIN_USER/PASSWORD
+  # Both are idempotent: re-running one updates the user's password and changes nothing else.
+  warehouse-setup-postgres:
+    image: postgres:15.5-alpine
+    profiles: [warehouse-setup]
+    environment:
+      PGHOST: ${WAREHOUSE_DB_HOST:-warehouse-db}
+      PGPORT: ${WAREHOUSE_DB_PORT:-5432}
+      PGSSLMODE: ${WAREHOUSE_DB_SSLMODE:-disable}
+      PGPASSWORD: ${WAREHOUSE_ADMIN_PASSWORD:-change-me}
+      POSTGRES_USER: ${WAREHOUSE_DB_ADMIN_USER:-postgres}
+      POSTGRES_DB: ${WAREHOUSE_DB_NAME:-warehouse}
+      WAREHOUSE_DB_USER: ${WAREHOUSE_DB_USER:-flagsmith_warehouse}
+      WAREHOUSE_DB_SCHEMA: ${WAREHOUSE_DB_SCHEMA:-flagsmith_exp}
+      WAREHOUSE_DB_PASSWORD: ${WAREHOUSE_DB_PASSWORD:-change-me}
+    volumes:
+      - ./kafka/warehouse-init/01-flagsmith-exp.sh:/setup.sh:ro
+    command: [sh, /setup.sh]
+
+  warehouse-setup-clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    profiles: [warehouse-setup]
+    environment:
+      CH_HOST: ${WAREHOUSE_CH_HOST:-warehouse-clickhouse}
+      CH_NATIVE_PORT: ${WAREHOUSE_CH_NATIVE_PORT:-9000} # the native protocol (ClickHouse Cloud: 9440)
+      CH_SECURE: ${WAREHOUSE_CH_SECURE:-false}
+      CLICKHOUSE_USER: ${WAREHOUSE_CH_ADMIN_USER:-admin}
+      CLICKHOUSE_PASSWORD: ${WAREHOUSE_CH_ADMIN_PASSWORD:-change-me}
+      WAREHOUSE_CH_USER: ${WAREHOUSE_CH_USER:-flagsmith_warehouse}
+      WAREHOUSE_CH_PASSWORD: ${WAREHOUSE_CH_PASSWORD:-change-me}
+    volumes:
+      - ./clickhouse/init/01-events.sql:/setup/01-events.sql:ro
+      - ./kafka/warehouse-clickhouse-init/02-flagsmith-user.sh:/setup/02-flagsmith-user.sh:ro
+    entrypoint: [sh, -c, 'CH_EVENTS_SQL=/setup/01-events.sql sh /setup/02-flagsmith-user.sh']
