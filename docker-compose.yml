@@ -2,6 +2,11 @@
 # Based on the official file: https://raw.githubusercontent.com/Flagsmith/flagsmith/main/docker-compose.yml
 # Changes from the official file: image pinned, secrets read from .env, task-processor port 8001 not published.
 # The admin user, keys and warehouse are created over the REST API by `npm run bootstrap`.
+#
+# Optional production-style event pipeline (README → Going to production, path 1):
+#   docker compose --profile clickhouse up -d
+# adds ClickHouse + Flagsmith's ingestion server. Set EXPERIMENTATION_CLICKHOUSE_URL, EXPERIMENT_WAREHOUSE
+# and FLAGSMITH_EVENTS_URL in .env as described there.
 
 x-flagsmith-image: &flagsmith-image docker.flagsmith.com/flagsmith/flagsmith:${FLAGSMITH_VERSION:-2.295.2}
 
@@ -16,9 +21,13 @@ x-flagsmith-env: &flagsmith-env
   TASK_RUN_METHOD: TASK_PROCESSOR
   # Stores SDK events in the Postgres database above ("Flagsmith database" warehouse).
   EXPERIMENTATION_ENABLED: 'true'
+  # Only with the `clickhouse` profile: where the `flagsmith` warehouse type reads events from.
+  # Empty = off (the default local setup doesn't use ClickHouse).
+  EXPERIMENTATION_CLICKHOUSE_URL: ${EXPERIMENTATION_CLICKHOUSE_URL:-}
 
 volumes:
   pgdata:
+  chdata:
 
 services:
   postgres:
@@ -67,4 +76,60 @@ services:
       <<: *flagsmith-env
     depends_on:
       migrate-db:
+        condition: service_completed_successfully
+
+  # ── Profile `clickhouse`: production-style event pipeline (SDK → ingestion server → ClickHouse) ──
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8 # the version Flagsmith's ingestion-server CI tests against
+    profiles: [clickhouse]
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_USER: flagsmith
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change-me}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - chdata:/var/lib/clickhouse
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro # creates flagsmith_exp.events on first start
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ['CMD-SHELL', 'clickhouse-client --user flagsmith --password "$$CLICKHOUSE_PASSWORD" --query "SELECT 1 FROM flagsmith_exp.events LIMIT 1"']
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  ingestion-role:
+    # One-shot: the read-only Postgres role the ingestion server uses to check environment keys.
+    image: postgres:15.5-alpine
+    profiles: [clickhouse]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-password}
+    volumes:
+      - ./clickhouse/ingestion-role.sql:/ingestion-role.sql:ro
+    command: >-
+      psql -h postgres -U postgres -d flagsmith -v ON_ERROR_STOP=1
+      -v "ingestion_password=${INGESTION_DB_PASSWORD:-change-me}" -f /ingestion-role.sql
+    depends_on:
+      migrate-db:
+        condition: service_completed_successfully
+
+  ingestion:
+    # Flagsmith's ingestion server: receives SDK events at POST /v1/events and writes them to ClickHouse.
+    image: flagsmith/events-ingestion-api:0.6.0
+    profiles: [clickhouse]
+    restart: unless-stopped
+    environment:
+      SINK: clickhouse
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: flagsmith
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change-me}
+      CLICKHOUSE_DATABASE: flagsmith_exp
+      DATABASE_URL: postgresql://ingestion_server:${INGESTION_DB_PASSWORD:-change-me}@postgres:5432/flagsmith
+      LISTEN_ADDR: 0.0.0.0:8080
+    ports:
+      - 8080:8080
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      ingestion-role:
         condition: service_completed_successfully
