@@ -5,13 +5,16 @@
 #   npm run test:integration          (~8 min: waits once for Flagsmith's 5-minute results refresh)
 #
 # Safe: it runs in a temporary copy under its own Docker Compose project, so your own
-# stack's data is never touched. It needs ports 8000 and 3000 free (`docker compose stop` first).
+# stack's data is never touched. It needs port 8000 free (`docker compose stop` first). The app runs
+# on port 3100 (TEST_APP_PORT), so your own `npm run dev` on 3000 can keep running.
 # Works on Linux and macOS (bash 3.2+, lsof or ss, curl, node, docker).
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 TMP=$(mktemp -d)
 R=$TMP/kit
 export COMPOSE_PROJECT_NAME=fek-integration-test
+PORT=${TEST_APP_PORT:-3100}
+export APP_URL=http://localhost:$PORT   # read by traffic and doctor
 PASS=0; FAIL=0; FAILED=()
 
 ok()   { PASS=$((PASS+1)); echo "  ✔ $1"; }
@@ -24,25 +27,25 @@ port_pid(){ if command -v ss >/dev/null; then ss -ltnp 2>/dev/null | grep ":$1 "
   else lsof -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -1; fi; }
 # Anything accepting connections (also root-owned docker-proxy, which lsof can't see as a normal user).
 port_in_use(){ (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
-# Kill every process started from the temp copy (next, npm run dev…), then anything still on :3000.
-# (Next renames its server process to "next-server", so also kill whatever holds :3000, and wait until it's free.)
-app_stop(){ pkill -f "$R/" 2>/dev/null; local p; p=$(port_pid 3000); [ -n "$p" ] && kill "$p" 2>/dev/null
-  for _ in $(seq 1 20); do port_in_use 3000 || return 0; sleep 0.5; done; echo "  (warning: port 3000 still busy)"; }
+# Kill every process started from the temp copy (next, npm run dev…), then anything still on our port.
+# (Next renames its server process to "next-server", so also kill whatever holds our port, and wait until it's free.)
+app_stop(){ pkill -f "$R/" 2>/dev/null; local p; p=$(port_pid $PORT); [ -n "$p" ] && kill "$p" 2>/dev/null
+  for _ in $(seq 1 20); do port_in_use $PORT || return 0; sleep 0.5; done; echo "  (warning: port $PORT still busy)"; }
 set_weight(){ sed "s/weight: $1 }/weight: $2 }/" experiment.config.ts > "$TMP/cfg.new" && mv "$TMP/cfg.new" experiment.config.ts; }
-app_start(){ app_stop; (cd "$R/app" && env "$@" nohup npx next start -p 3000 > "$TMP/app.log" 2>&1 &)
-  for _ in $(seq 1 30); do curl -s -o /dev/null -I localhost:3000 && return 0; sleep 1; done; return 1; }
-visit(){ curl -s -c "$1" -b "$1" localhost:3000/ | grep -oE 'data-variant="[a-z]+"' | head -1 | cut -d'"' -f2; }
+app_start(){ app_stop; (cd "$R/app" && env "$@" nohup npx next start -p $PORT > "$TMP/app.log" 2>&1 &)
+  for _ in $(seq 1 30); do curl -s -o /dev/null -I localhost:$PORT && return 0; sleep 1; done; return 1; }
+visit(){ curl -s -c "$1" -b "$1" localhost:$PORT/ | grep -oE 'data-variant="[a-z]+"' | head -1 | cut -d'"' -f2; }
 doctor_json(){ npm run -s doctor -- --json --no-probe 2>/dev/null; }
 exposures(){ node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const j=JSON.parse(d);console.log(Object.values(j.results.variants).reduce((t,v)=>t+v.exposures,0))})'; }
 cleanup(){ app_stop; (cd "$R" 2>/dev/null && docker compose down -v >/dev/null 2>&1); rm -rf "$TMP"; }
 
 command -v lsof >/dev/null || command -v ss >/dev/null || { echo "Needs lsof or ss."; rm -rf "$TMP"; exit 2; }
-for port in 8000 3000; do
+for port in 8000 $PORT; do
   if port_in_use $port; then
     echo "Port $port is in use. Stop your stack first (docker compose stop; stop npm run dev)."; rm -rf "$TMP"; exit 2
   fi
 done
-# Only now: from here on, anything on :3000 is ours to stop.
+# Only now: from here on, anything on our app port is ours to stop.
 trap cleanup EXIT
 
 echo "== 1. Fresh copy → install → bootstrap → setup → production build"
@@ -67,11 +70,11 @@ same=1; for _ in 1 2 3 4 5; do [ "$(visit "$J")" = "$v1" ] || same=0; done
 [ $same = 1 ] && ok "same variant across 5 reloads" || bad "sticky" "variant changed"
 seen=""; for _ in $(seq 1 12); do rm -f "$TMP/jx"; seen="$seen $(visit "$TMP/jx")"; done
 echo "$seen" | grep -q control && echo "$seen" | grep -q outcome && ok "both variants served across 12 new visitors" || bad "both variants" "$seen"
-[ "$(curl -s -I localhost:3000/ | grep -ci set-cookie)" = 0 ] && ok "HEAD does not mint an id" || bad "HEAD" "Set-Cookie on HEAD"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:3000/api/convert)" = 400 ] && ok "/api/convert without cookie → 400" || bad "convert without cookie" "not 400"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "$J" localhost:3000/api/convert)" = 204 ] && ok "/api/convert with cookie → 204" || bad "convert" "not 204"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Cookie: fs_uid=' localhost:3000/)" = 200 ] && ok "empty cookie still renders" || bad "empty cookie" "not 200"
-curl -s localhost:3000/ | grep -q pricing_cta && ok "badge shown with SHOW_EXPERIMENT_BADGE=true" || bad "badge" "missing"
+[ "$(curl -s -I localhost:$PORT/ | grep -ci set-cookie)" = 0 ] && ok "HEAD does not mint an id" || bad "HEAD" "Set-Cookie on HEAD"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/api/convert)" = 400 ] && ok "/api/convert without cookie → 400" || bad "convert without cookie" "not 400"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "$J" localhost:$PORT/api/convert)" = 204 ] && ok "/api/convert with cookie → 204" || bad "convert" "not 204"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Cookie: fs_uid=' localhost:$PORT/)" = 200 ] && ok "empty cookie still renders" || bad "empty cookie" "not 200"
+curl -s localhost:$PORT/ | grep -q pricing_cta && ok "badge shown with SHOW_EXPERIMENT_BADGE=true" || bad "badge" "missing"
 PAGE_VISITS=$((1 + 12 + 1 + 1))   # first visitor + 12 new + empty-cookie + badge (HEAD and reloads add none)
 
 echo "== 4. Traffic → doctor (healthy)"
@@ -93,11 +96,23 @@ npm run -s doctor > "$TMP/d5" 2>&1; rc=$?
 [ $rc = 1 ] && strip < "$TMP/d5" | grep -q "✘ Visitors keep the same id" && ok "bug mode → ✘ identity, exit 1" || bad "bug mode" "exit=$rc"
 app_start
 
+echo "== 5b. FLAGSMITH_EVENTS_URL is honoured (production ingestion-server setting)"
+# Default URL: a click is delivered and the SDK reports no rejected events…
+curl -s -o /dev/null -X POST -b "$J" localhost:$PORT/api/convert; sleep 4
+! grep -q "rejected" "$TMP/app.log" && ok "default events URL delivers without rejections" || bad "default events URL" "$(grep -m1 rejected "$TMP/app.log")"
+# …and a custom URL is really used: Flagsmith's own access log must show the request on that path.
+if app_start FLAGSMITH_EVENTS_URL=http://localhost:8000/custom-events-url-check/; then
+  curl -s -o /dev/null -X POST -b "$J" localhost:$PORT/api/convert; sleep 4
+  docker compose logs flagsmith --since 2m 2>&1 | grep -q "/custom-events-url-check/v1/events" \
+    && ok "events go to FLAGSMITH_EVENTS_URL when set" || bad "FLAGSMITH_EVENTS_URL" "Flagsmith never received a request on the custom path"
+else bad "FLAGSMITH_EVENTS_URL" "app did not start"; fi
+app_start
+
 echo "== 6. Kill switch (pause)"
 E=localhost:8000/api/v1/environments/$FLAGSMITH_ENVIRONMENT_KEY
 EXP=$(api "$E/experiments/" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).results[0].id))')
 api -X POST "$E/experiments/$EXP/pause/" > /dev/null
-html=$(curl -s -b "$J" localhost:3000/)
+html=$(curl -s -b "$J" localhost:$PORT/)
 echo "$html" | grep -q 'data-variant="control"' && echo "$html" | grep -q 'not enrolled' && ok "paused → everyone sees control" || bad "pause" "variant still served"
 npm run -s doctor -- --no-probe 2>&1 | strip | grep -q "! Experiment is running.*paused" && ok "doctor warns: paused" || bad "doctor paused" "no warning"
 api -X POST "$E/experiments/$EXP/start/" > /dev/null
@@ -105,9 +120,9 @@ api -X POST "$E/experiments/$EXP/start/" > /dev/null
 
 echo "== 7. Flagsmith down → app degrades to control"
 docker compose stop flagsmith > /dev/null 2>&1
-code=$(curl -s -o "$TMP/down.html" -w '%{http_code}' -b "$J" localhost:3000/)
+code=$(curl -s -o "$TMP/down.html" -w '%{http_code}' -b "$J" localhost:$PORT/)
 [ "$code" = 200 ] && grep -q 'data-variant="control"' "$TMP/down.html" && grep -q fallback "$TMP/down.html" && ok "page 200 with control + fallback" || bad "Flagsmith down" "code=$code"
-c2=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "$J" localhost:3000/api/convert)
+c2=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "$J" localhost:$PORT/api/convert)
 { [ "$c2" = 204 ] || [ "$c2" = 503 ]; } && ok "/api/convert does not 500 (got $c2)" || bad "convert while down" "$c2"
 npm run -s doctor 2>&1 | strip | grep -q "✗" && ok "doctor fails with a friendly error" || bad "doctor while down" "no friendly error"
 docker compose start flagsmith > /dev/null 2>&1
@@ -129,9 +144,9 @@ app_stop
 npm run -s doctor 2>&1 | strip | grep -q "– Visitors keep.*not reachable" && ok "probe skipped when the app is down" || bad "probe skip" "?"
 
 echo "== 10. npm run dev"
-(cd "$R" && nohup npm run dev > "$TMP/dev.log" 2>&1 &)
-for _ in $(seq 1 60); do curl -s -o /dev/null -I localhost:3000 && break; sleep 1; done
-curl -s -H 'x-experiment-probe: 1' -H 'Cookie: fs_uid=dev-check' localhost:3000/ | grep -q data-variant && ok "next dev renders the experiment" || bad "next dev" "no variant"
+(cd "$R" && nohup npm run dev -w @kit/app -- -p "$PORT" > "$TMP/dev.log" 2>&1 &)
+for _ in $(seq 1 60); do curl -s -o /dev/null -I localhost:$PORT && break; sleep 1; done
+curl -s -H 'x-experiment-probe: 1' -H 'Cookie: fs_uid=dev-check' localhost:$PORT/ | grep -q data-variant && ok "next dev renders the experiment" || bad "next dev" "no variant"
 
 echo; echo "==== $PASS passed, $FAIL failed"
 for f in ${FAILED[@]+"${FAILED[@]}"}; do echo "  ✘ $f"; done
