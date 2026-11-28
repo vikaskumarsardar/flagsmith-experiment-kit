@@ -3,8 +3,10 @@
 # plus failure cases (unstable-id bug, kill switch, Flagsmith down, config drift).
 #
 #   npm run test:integration                            (~8 min: waits once for the 5-minute results refresh)
-#   TEST_WAREHOUSE=clickhouse npm run test:integration  (same checks on the production-style pipeline:
-#                                                        compose profile `clickhouse`, ingestion server → ClickHouse)
+#   TEST_WAREHOUSE=clickhouse npm run test:integration         (same checks on path 1: profile `clickhouse`,
+#                                                               ingestion server → ClickHouse)
+#   TEST_WAREHOUSE=external-postgres npm run test:integration  (same checks on path 2: profile `kafka`, ingestion
+#                                                               server → Kafka → warehouse delivery → your Postgres)
 #
 # Safe: it runs in a temporary copy under its own Docker Compose project, so your own
 # stack's data is never touched. It needs port 8000 free (`docker compose stop` first). The app runs
@@ -17,7 +19,12 @@ R=$TMP/kit
 export COMPOSE_PROJECT_NAME=fek-integration-test
 PORT=${TEST_APP_PORT:-3100}
 MODE=${TEST_WAREHOUSE:-local}
-case "$MODE" in local) ;; clickhouse) export COMPOSE_PROFILES=clickhouse ;; *) echo "TEST_WAREHOUSE must be local or clickhouse"; exit 2 ;; esac
+case "$MODE" in
+  local) ;;
+  clickhouse) export COMPOSE_PROFILES=clickhouse ;;
+  external-postgres) export COMPOSE_PROFILES=kafka ;;
+  *) echo "TEST_WAREHOUSE must be local, clickhouse or external-postgres"; exit 2 ;;
+esac
 export APP_URL=http://localhost:$PORT   # read by traffic and doctor
 PASS=0; FAIL=0; FAILED=()
 
@@ -44,7 +51,7 @@ exposures(){ node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{co
 cleanup(){ app_stop; (cd "$R" 2>/dev/null && docker compose down -v >/dev/null 2>&1); rm -rf "$TMP"; }
 
 command -v lsof >/dev/null || command -v ss >/dev/null || { echo "Needs lsof or ss."; rm -rf "$TMP"; exit 2; }
-PORTS="8000 $PORT"; [ "$MODE" = clickhouse ] && PORTS="$PORTS 8080"
+PORTS="8000 $PORT"; [ "$MODE" != local ] && PORTS="$PORTS 8080"
 for port in $PORTS; do
   if port_in_use $port; then
     echo "Port $port is in use. Stop your stack first (docker compose stop; stop npm run dev)."; rm -rf "$TMP"; exit 2
@@ -61,9 +68,21 @@ if [ "$MODE" = clickhouse ]; then   # the README's "Going to production → path
   { echo "CLICKHOUSE_PASSWORD=$CHPW"; echo "INGESTION_DB_PASSWORD=$(openssl rand -hex 12)"
     echo "EXPERIMENTATION_CLICKHOUSE_URL=clickhouse://flagsmith:$CHPW@clickhouse:9000/flagsmith_exp"
     echo "EXPERIMENT_WAREHOUSE=clickhouse"; } >> .env
+fi
+if [ "$MODE" = external-postgres ]; then   # the README's "Going to production → path 2" settings
+  { for v in INGESTION_DB_PASSWORD DELIVERY_DB_PASSWORD WAREHOUSE_ADMIN_PASSWORD WAREHOUSE_DB_PASSWORD; do echo "$v=$(openssl rand -hex 12)"; done
+    echo "EXPERIMENT_WAREHOUSE=external-postgres"; } >> .env
+fi
+if [ "$MODE" != local ]; then
   sed "s|^FLAGSMITH_EVENTS_URL=.*|FLAGSMITH_EVENTS_URL=http://localhost:8080/|" .env > "$TMP/env" && mv "$TMP/env" .env
 fi
-ch(){ docker compose exec -T clickhouse clickhouse-client --user flagsmith --password "$CLICKHOUSE_PASSWORD" --query "$1"; }
+# Distinct visitors with an exposure in the pipeline's warehouse (where the results are computed from).
+warehouse_exposures(){
+  local q="SELECT count(DISTINCT identifier) FROM flagsmith_exp.events WHERE event = '\$flag_exposure'"
+  case "$MODE" in
+    clickhouse) docker compose exec -T clickhouse clickhouse-client --user flagsmith --password "$CLICKHOUSE_PASSWORD" --query "$q" ;;
+    external-postgres) docker compose exec -T warehouse-db psql -U postgres -d warehouse -Atc "$q" ;;
+  esac; }
 check "compose up" docker compose up -d
 check "npm install" npm install
 npm run -s bootstrap > "$TMP/b1" 2>&1 && grep -q "status: connected" "$TMP/b1" && ok "bootstrap (warehouse connected)" || bad "bootstrap" "$(tail -2 "$TMP/b1")"
@@ -75,6 +94,18 @@ app_start SHOW_EXPERIMENT_BADGE=true && ok "app starts (production)" || bad "app
 echo "== 2. Idempotency"
 npm run -s bootstrap > "$TMP/b2" 2>&1 && grep -q "already in .env" "$TMP/b2" && ! grep -q "created" "$TMP/b2" && ok "bootstrap rerun creates nothing" || bad "bootstrap rerun" "$(grep -E 'created|✗' "$TMP/b2")"
 npm run -s setup 2>&1 | strip | grep -q "Nothing to do" && ok "setup rerun: nothing to do" || bad "setup rerun" "changes planned"
+
+if [ "$MODE" = external-postgres ]; then
+  echo "== 2b. A broken warehouse password is repaired by re-running bootstrap"
+  WH=localhost:8000/api/v1/environments/$FLAGSMITH_ENVIRONMENT_KEY/warehouse-connections
+  WID=$(api "$WH/" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d)[0].id))')
+  api -X PATCH "$WH/$WID/" -d '{"credentials":{"password":"not-the-password"}}' > /dev/null
+  ST=$(api -X POST "$WH/$WID/test-warehouse-connection/" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).status))')
+  [ "$ST" = errored ] && ok "a wrong warehouse password is detected (status errored)" || bad "broken password" "status=$ST"
+  npm run -s bootstrap > "$TMP/b3" 2>&1
+  grep -q "updated the warehouse connection" "$TMP/b3" && grep -q "status: connected" "$TMP/b3" \
+    && ok "bootstrap re-run pushes WAREHOUSE_DB_* and reconnects" || bad "warehouse repair" "$(tail -2 "$TMP/b3")"
+fi
 
 echo "== 3. App behaviour"
 J=$TMP/jar; v1=$(visit "$J")
@@ -102,9 +133,9 @@ echo "   (waiting for Flagsmith's 5-minute results refresh window…)"
 for _ in $(seq 1 40); do npm run -s doctor -- --no-probe 2>&1 | strip | grep -q "refresh limited" || break; sleep 10; done
 N=$(doctor_json | exposures); EXPECT=$((TV + PAGE_VISITS))
 [ "$N" = "$EXPECT" ] && ok "exposures exact: Flagsmith $N = page visits $EXPECT (doctor's probes add none)" || bad "exposure count" "Flagsmith=$N expected=$EXPECT"
-if [ "$MODE" = clickhouse ]; then
-  CHN=$(ch "SELECT uniqExact(identifier) FROM flagsmith_exp.events WHERE event = '\$flag_exposure'" 2>&1)
-  [ "$CHN" = "$EXPECT" ] && ok "ClickHouse holds every exposure ($CHN visitors)" || bad "ClickHouse events" "ClickHouse=$CHN expected=$EXPECT"
+if [ "$MODE" != local ]; then
+  WN=$(warehouse_exposures 2>&1)
+  [ "$WN" = "$EXPECT" ] && ok "the $MODE warehouse holds every exposure ($WN visitors)" || bad "$MODE warehouse events" "warehouse=$WN expected=$EXPECT"
   PG=$(docker compose exec -T postgres psql -U postgres -d flagsmith -Atc "select count(*) from experimentation_sdkexperimentationevent" 2>&1)
   [ "$PG" = 0 ] && ok "nothing written to the Postgres fallback (all events via the ingestion server)" || bad "Postgres fallback" "$PG events"
 fi
