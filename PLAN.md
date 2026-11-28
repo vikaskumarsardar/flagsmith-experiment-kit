@@ -89,6 +89,18 @@ gives you:
 
 ---
 
+## P1 — Production path 1: ingestion server + ClickHouse (branch `feature/production-clickhouse`, timebox ~2h)
+How it works, from Flagsmith's code at v2.295.2 (see FACTS.md):
+- The `flagsmith` warehouse type reads from the ClickHouse at the API setting `EXPERIMENTATION_CLICKHOUSE_URL`.
+- Its status goes created → pending_connection → **connected automatically once ClickHouse has ≥1 event**.
+- The ingestion server (`flagsmith/events-ingestion-api`, `SINK=clickhouse`) writes the SDK events into that ClickHouse.
+- [x] Compose profile `clickhouse`: ClickHouse 25.8 (the version in ingestion-server's CI) + `events` table from Flagsmith's `events.sql` + read-only Postgres role + ingestion server
+- [x] `EXPERIMENTATION_CLICKHOUSE_URL` passed to the Flagsmith API and task processor (empty = off)
+- [x] `bootstrap` with `EXPERIMENT_WAREHOUSE=clickhouse`: create or reuse the `flagsmith`-type connection; send one check event through the ingestion server so it connects
+- [x] App `FLAGSMITH_EVENTS_URL=http://localhost:8080/`; doctor labels the warehouse
+- **Gate:** wiped instance + `--profile clickhouse` → bootstrap → setup → traffic → doctor all ✔, events counted in ClickHouse (`SELECT count() FROM flagsmith_exp.events`), and the default (no profile) path still passes 36/36
+- **If stuck at the 45-min checkpoint or the 2h timebox:** stop, keep the README docs, and leave `main` untouched
+
 ## Parking lot (only if everything above is done)
 - Track 04: package setup + doctor as a Flagsmith Agent Skill
 - `npx create-flagsmith-experiment` scaffolder
@@ -108,3 +120,4 @@ gives you:
 | 2026-11-27 | S6 ✅ | Fresh instance → bootstrap → setup → 3000 HTTP visitors (10% vs 14% click). Flagsmith: control 1506/137 (9.1%), outcome 1494/199 (13.3%), lift +46.4%, CI [16.3%, 76.5%], >99% win, SRM p=0.83. Doctor verdict and dashboard agree (docs/dashboard-experiment.png). Probe check: 10+ probe visits added 0 exposures (+1 came from a manual curl). Found and fixed Tailwind not loading (turbopack loader rule) via screenshots |
 | 2026-11-27 | S7 ✅ | Fresh `git clone` into a temp dir, README followed exactly: cp .env.example → compose up → npm install (10 s) → bootstrap → setup (y) → npm run dev → traffic → doctor all ✔, no errors in the dev log. README written during S6 (combined commit). Review fixes: traffic reads .env, default 3000 visitors, Node 20.9+, Tailwind deps moved to dependencies. **Push to GitHub waits for the user** (outward-facing) |
 | 2026-11-27 | Polish ✅ | User asked for a full review, then polish. Added `npm test` (10 unit tests for stats) + `npm run test:integration` (34 end-to-end checks in an isolated temp copy, Linux + macOS). Removed the S2 spike + unused code. Found and fixed: the app never declared `@flagsmith/nodejs` (it worked only through npm hoisting). Split doctor into one function per check; shared term colours; one `controlAssignment()`. Event-name lookalike matching now keeps digits (intended). Integration 34/34 on the polished code |
+| 2026-11-28 | P1 ✅ | Path 1 built in about 1.5h (inside the 2h timebox). Found in Flagsmith v2.295.2 source: the `flagsmith` warehouse = ClickHouse at `EXPERIMENTATION_CLICKHOUSE_URL`, connected after ≥1 event. Manual gate: 2,000 exposures + 246 clicks in ClickHouse, 0 in the Postgres fallback, doctor ✔. Repeatable: `TEST_WAREHOUSE=clickhouse npm run test:integration` 38/38, local 36/36. Review fixes: no deletions, errored ClickHouse warehouse recoverable, keys saved immediately, up-front setting checks |
