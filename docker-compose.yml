@@ -6,6 +6,7 @@
 # Optional production-style event pipelines (README → Going to production). Pick one:
 #   docker compose --profile clickhouse up -d   # path 1: ingestion server → ClickHouse
 #   docker compose --profile kafka up -d        # path 2: ingestion server → Kafka → warehouse delivery → your Postgres
+#   docker compose --profile kafka-clickhouse up -d   # path 2 with your own ClickHouse instead of Postgres
 # Each needs a few settings in .env, described in the README.
 
 x-flagsmith-image: &flagsmith-image docker.flagsmith.com/flagsmith/flagsmith:${FLAGSMITH_VERSION:-2.295.2}
@@ -29,6 +30,7 @@ volumes:
   pgdata:
   chdata:
   whdata:
+  whchdata:
 
 services:
   postgres:
@@ -102,7 +104,7 @@ services:
   ingestion-role:
     # One-shot: the read-only Postgres role the ingestion server uses to check environment keys.
     image: postgres:15.5-alpine
-    profiles: [clickhouse, kafka]
+    profiles: [clickhouse, kafka, kafka-clickhouse]
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:-password}
     volumes:
@@ -138,7 +140,7 @@ services:
   # ── Profile `kafka`: SDK → ingestion server → Kafka → warehouse delivery → your own Postgres ──
   kafka:
     image: apache/kafka:3.9.1 # official image; single-node KRaft (no ZooKeeper), plaintext inside the Docker network
-    profiles: [kafka]
+    profiles: [kafka, kafka-clickhouse]
     restart: unless-stopped
     environment:
       KAFKA_NODE_ID: 1
@@ -162,7 +164,7 @@ services:
     # One-shot: the topics the ingestion server writes and warehouse delivery reads. Delivery doesn't
     # create topics, and its retry topic needs the same partition count as the events topic.
     image: apache/kafka:3.9.1
-    profiles: [kafka]
+    profiles: [kafka, kafka-clickhouse]
     entrypoint: ['/bin/sh', '-c']
     command:
       - |
@@ -194,7 +196,7 @@ services:
   delivery-role:
     # One-shot: least-privilege Postgres role for warehouse delivery (reads targets, writes delivery status).
     image: postgres:15.5-alpine
-    profiles: [kafka]
+    profiles: [kafka, kafka-clickhouse]
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:-password}
     volumes:
@@ -212,7 +214,7 @@ services:
     # Flagsmith's ingestion server again, this time producing to Kafka. Events for environments with an
     # external warehouse go to KAFKA_EXTERNAL_TOPIC, which warehouse delivery reads.
     image: flagsmith/events-ingestion-api:0.6.0
-    profiles: [kafka]
+    profiles: [kafka, kafka-clickhouse]
     restart: unless-stopped
     environment:
       SINK: kafka
@@ -233,7 +235,7 @@ services:
   warehouse-delivery:
     # Flagsmith's warehouse delivery: reads events from Kafka and inserts them into each environment's warehouse.
     image: flagsmith/warehouse-delivery:0.5.0
-    profiles: [kafka]
+    profiles: [kafka, kafka-clickhouse]
     restart: unless-stopped
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -245,5 +247,35 @@ services:
         condition: service_completed_successfully
       delivery-role:
         condition: service_completed_successfully
+      # Whichever stand-in warehouse the profile starts (required: false skips the other one; needs Compose 2.20+).
       warehouse-db:
         condition: service_healthy
+        required: false
+      warehouse-clickhouse:
+        condition: service_healthy
+        required: false
+
+  warehouse-clickhouse:
+    # Stands in for "your own" ClickHouse warehouse (profile kafka-clickhouse). In production this is your
+    # instance; set WAREHOUSE_CH_* instead. Plain HTTP (secure: false) is fine inside the Docker network.
+    image: clickhouse/clickhouse-server:25.8
+    profiles: [kafka-clickhouse]
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_USER: admin
+      CLICKHOUSE_PASSWORD: ${WAREHOUSE_CH_ADMIN_PASSWORD:-change-me}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      WAREHOUSE_CH_PASSWORD: ${WAREHOUSE_CH_PASSWORD:-change-me}
+    volumes:
+      - whchdata:/var/lib/clickhouse
+      # Flagsmith's events table (shared with path 1), then Flagsmith's user + grants
+      - ./clickhouse/init/01-events.sql:/docker-entrypoint-initdb.d/01-events.sql:ro
+      - ./kafka/warehouse-clickhouse-init/02-flagsmith-user.sh:/docker-entrypoint-initdb.d/02-flagsmith-user.sh:ro
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      # healthy only once the init scripts have created Flagsmith's user
+      test: ['CMD-SHELL', 'clickhouse-client --user admin --password "$$CLICKHOUSE_PASSWORD" --query "SELECT count() FROM system.users WHERE name = ''flagsmith_warehouse''" | grep -qx 1']
+      interval: 3s
+      timeout: 3s
+      retries: 40
