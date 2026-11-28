@@ -9,7 +9,7 @@
 import { randomBytes } from 'node:crypto';
 import { Api, ApiError, publicPost } from './lib/api.js';
 import { apiUrl, env, writeEnv } from './lib/env.js';
-import { FLAGSMITH_DB_CONFIG, isFlagsmithDb, planWarehouse } from './lib/warehouse.js';
+import { FLAGSMITH_DB_CONFIG, isClickHouseManaged, isFlagsmithDb, planWarehouse, warehouseMode } from './lib/warehouse.js';
 
 const log = (s: string) => console.log(`  ✓ ${s}`);
 
@@ -22,8 +22,33 @@ async function waitForFlagsmith() {
   throw new Error(`Flagsmith is not answering at ${health}. Is \`docker compose up -d\` running?`);
 }
 
+/** POST one event to the ingestion server (`<base>/v1/events`, as the SDKs do). */
+async function sendCheckEvent(eventsUrl: string, environmentKey: string) {
+  const url = eventsUrl.replace(/\/?$/, '/') + 'v1/events';
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Environment-Key': environmentKey },
+      body: JSON.stringify({ events: [{ event: 'kit_connection_check', identifier: 'bootstrap', timestamp: Date.now() }] }),
+    });
+  } catch {
+    throw new Error(`The ingestion server isn't answering at ${url}. Is \`docker compose --profile clickhouse up -d\` running?`);
+  }
+  const body = await res.text();
+  let accepted = 0;
+  try { accepted = Number(JSON.parse(body).accepted ?? 0); } catch { /* not JSON: reported below */ }
+  if (!res.ok || accepted < 1) throw new Error(`Ingestion server rejected the check event (${res.status}): ${body.slice(0, 200)}`);
+}
+
 async function main() {
-  console.log('Bootstrapping self-hosted Flagsmith…');
+  // Check the settings first, so a mistake fails before anything is created.
+  const mode = warehouseMode(process.env.EXPERIMENT_WAREHOUSE);
+  const eventsUrl = process.env.FLAGSMITH_EVENTS_URL;
+  if (mode === 'clickhouse' && !eventsUrl) {
+    throw new Error('EXPERIMENT_WAREHOUSE=clickhouse needs FLAGSMITH_EVENTS_URL=http://localhost:8080/ in .env (the ingestion server).');
+  }
+  console.log(`Bootstrapping self-hosted Flagsmith…${mode === 'clickhouse' ? ' (ClickHouse pipeline)' : ''}`);
   await waitForFlagsmith();
   log('Flagsmith is up');
 
@@ -79,6 +104,7 @@ If this admin already exists, put its password in .env as ADMIN_PASSWORD.`);
   }
   if (!orgKey) {
     orgKey = (await user.post(`organisations/${org.id}/master-api-keys/`, { name: 'experiment-kit', is_admin: true })).key as string;
+    writeEnv({ FLAGSMITH_ORG_API_KEY: orgKey }); // saved now, so a later failure can't orphan it
     log('created organisation API key');
   } else log('organisation API key already in .env');
   const admin = Api.withApiKey(orgKey);
@@ -88,27 +114,33 @@ If this admin already exists, put its password in .env as ADMIN_PASSWORD.`);
   const serverKeys = await admin.getAll(`environments/${environment.api_key}/api-keys/`);
   if (!serverKey || !serverKeys.some((k) => k.key === serverKey && k.active)) {
     serverKey = (await admin.post(`environments/${environment.api_key}/api-keys/`, { name: 'experiment-kit-server' })).key as string;
+    writeEnv({ FLAGSMITH_SERVER_KEY: serverKey, FLAGSMITH_ENVIRONMENT_KEY: environment.api_key, FLAGSMITH_PROJECT_ID: String(project.id) });
     log('created server-side key');
   } else log('server-side key already in .env');
 
-  // 7. Warehouse: where experiment events are stored. Reuses a connected production warehouse if the
-  //    environment has one; otherwise creates the local "Flagsmith database" one (lib/warehouse.ts).
+  // 7. Warehouse: where experiment events are stored (lib/warehouse.ts decides; nothing is deleted).
   const whPath = `environments/${environment.api_key}/warehouse-connections/`;
-  const plan = planWarehouse(await admin.getAll(whPath));
+  const plan = planWarehouse(await admin.getAll(whPath), mode);
   if (plan.action === 'error') throw new Error(plan.message);
-  for (const legacy of plan.remove) {
-    await admin.req('DELETE', `${whPath}${legacy.id}/`);
-    log(`removed unusable "${legacy.warehouse_type}" warehouse #${legacy.id}`);
-  }
   let wh = plan.action === 'use'
     ? plan.conn
-    : await admin.post(whPath, { warehouse_type: 'postgres', name: 'Flagsmith database', config: FLAGSMITH_DB_CONFIG });
-  for (let i = 0; wh.status !== 'connected' && i < 10; i++) {
+    : mode === 'clickhouse'
+      // The `flagsmith` type takes no config: it reads the API's EXPERIMENTATION_CLICKHOUSE_URL.
+      ? await admin.post(whPath, { warehouse_type: 'flagsmith', name: 'Flagsmith (ClickHouse)' })
+      : await admin.post(whPath, { warehouse_type: 'postgres', name: 'Flagsmith database', config: FLAGSMITH_DB_CONFIG });
+  if (mode === 'clickhouse' && wh.status !== 'connected') {
+    // It connects once ClickHouse has received an event: send one through the ingestion server.
+    wh = await admin.post(`${whPath}${wh.id}/test-warehouse-connection/`); // created → pending_connection
+    await sendCheckEvent(eventsUrl!, serverKey);
+    log('sent a check event through the ingestion server');
+  }
+  for (let i = 0; wh.status !== 'connected' && i < (mode === 'clickhouse' ? 30 : 10); i++) {
     wh = await admin.post(`${whPath}${wh.id}/test-warehouse-connection/`);
     if (wh.status !== 'connected') await new Promise((r) => setTimeout(r, 1000));
   }
   if (wh.status !== 'connected') throw new Error(`Warehouse is "${wh.status}": ${wh.status_detail ?? 'no detail'}`);
-  log(`warehouse "${wh.name}" (${isFlagsmithDb(wh) ? 'Flagsmith database' : `${wh.warehouse_type}, external`}, status: ${wh.status})`);
+  const kind = isFlagsmithDb(wh) ? 'Flagsmith database' : isClickHouseManaged(wh) ? 'ClickHouse via ingestion server' : `${wh.warehouse_type}, external`;
+  log(`warehouse "${wh.name}" (${kind}, status: ${wh.status})`);
 
   writeEnv({
     FLAGSMITH_ORG_API_KEY: orgKey,
