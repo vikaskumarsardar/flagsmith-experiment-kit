@@ -179,7 +179,7 @@ Flagsmith publishes the production pieces as open-source services (BSD-3) with r
 
 Two ways to wire them:
 1. **ClickHouse, no Kafka (built into this kit):** SDK → ingestion server (`SINK=clickhouse`) → ClickHouse. See [Path 1 below](#path-1-ingestion-server--clickhouse-built-in).
-2. **Bring your own warehouse:** SDK → ingestion server (`SINK=kafka`) → Kafka → warehouse delivery → your Postgres / ClickHouse / Databricks. Documented in those repos; not yet built into the kit.
+2. **Bring your own warehouse (built into this kit for Postgres):** SDK → ingestion server (`SINK=kafka`) → Kafka → warehouse delivery → your Postgres / ClickHouse / Databricks. See [Path 2 below](#path-2-kafka--warehouse-delivery--your-own-postgres-built-in).
 
 ### Path 1: ingestion server + ClickHouse (built in)
 
@@ -219,7 +219,41 @@ To point the kit at a production Flagsmith:
 - Connect the warehouse in Flagsmith (Environment Settings → Warehouse). **`npm run bootstrap` reuses any warehouse that is already connected** and only creates the local one when there is none.
 - `npm run setup` and `npm run doctor` then work unchanged. Doctor reports whichever warehouse is connected.
 
-*The kit tests the local path and Path 1 end to end. Path 2 (Kafka + warehouse delivery) comes from Flagsmith's repos and isn't run by this kit's tests yet.*
+### Path 2: Kafka + warehouse delivery → your own Postgres (built in)
+
+Events land in **a database you own**, and Flagsmith computes results by querying it there. The pipeline is SDK → ingestion server (`SINK=kafka`) → Kafka → **warehouse delivery** → `flagsmith_exp.events` in your Postgres. For the demo, the kit runs a stand-in "your Postgres" (`warehouse-db`), created with Flagsmith's own setup SQL from its [PostgreSQL docs](https://docs.flagsmith.com/experimentation/connect-postgresql).
+
+Start from a fresh instance and add to `.env` (URL-safe passwords, e.g. `openssl rand -hex 16`):
+
+```bash
+INGESTION_DB_PASSWORD=<random>
+DELIVERY_DB_PASSWORD=<random>
+WAREHOUSE_ADMIN_PASSWORD=<random>
+WAREHOUSE_DB_PASSWORD=<random>
+EXPERIMENT_WAREHOUSE=external-postgres
+FLAGSMITH_EVENTS_URL=http://localhost:8080/
+```
+
+Then:
+
+```bash
+docker compose --profile kafka up -d   # Kafka (KRaft) + topics, ingestion server, warehouse delivery, the stand-in warehouse, least-privilege DB roles
+npm run bootstrap                      # creates the Postgres warehouse connection; Flagsmith verifies the table and permissions → connected
+npm run setup && npm run dev
+npm run traffic && npm run doctor      # doctor: "Your Postgres warehouse connected (your Postgres via Kafka)"
+```
+
+**Using your real database instead:** run Flagsmith's setup SQL ([`kafka/warehouse-init/01-flagsmith-exp.sh`](kafka/warehouse-init/01-flagsmith-exp.sh) holds the same statements) on it, and set `WAREHOUSE_DB_HOST`, `WAREHOUSE_DB_PORT`, `WAREHOUSE_DB_NAME`, `WAREHOUSE_DB_SCHEMA`, `WAREHOUSE_DB_USER`, `WAREHOUSE_DB_PASSWORD` and `WAREHOUSE_DB_SSLMODE` (for example `require`). The database must be reachable from both the Flagsmith API and warehouse delivery. These settings only change what Flagsmith connects to. The bundled stand-in `warehouse-db` keeps its defaults, still starts with the profile, and warehouse delivery waits for it to be healthy. After fixing a wrong setting, re-run `npm run bootstrap` and it updates the connection. The **host** can't be changed (a Flagsmith rule), so for a wrong host remove the connection in the dashboard first.
+
+Check where events went:
+```bash
+docker compose exec warehouse-db psql -U postgres -d warehouse \
+  -c "SELECT event, count(*) FROM flagsmith_exp.events GROUP BY event"
+```
+
+Tested: `TEST_WAREHOUSE=external-postgres npm run test:integration` runs every integration check on this pipeline. It also verifies that your warehouse holds every exposure and that nothing reaches Flagsmith's own fallback table.
+
+*Pick one profile at a time: both pipelines publish the ingestion server on port 8080.*
 
 **Why the events-URL workaround exists:** the SDKs are built for the ingestion server, whose endpoint is `/v1/events` with no trailing slash. Flagsmith's API has a separate fallback endpoint for the "Flagsmith database" mode at `/api/v1/events/`, with a slash. The kit's default `eventsApiUrl` bridges the two (see `shared/self-hosted.ts`). With a real ingestion server you don't need it, and `FLAGSMITH_EVENTS_URL` bypasses it.
 
@@ -243,7 +277,8 @@ To point the kit at a production Flagsmith:
 ```bash
 npm test                    # unit tests for the statistics (SRM χ², sample size): about 1 s
 npm run test:integration    # end-to-end, about 8 min (waits once for Flagsmith's 5-minute results refresh)
-TEST_WAREHOUSE=clickhouse npm run test:integration   # the same checks on Path 1 (ingestion server → ClickHouse)
+TEST_WAREHOUSE=clickhouse npm run test:integration          # the same checks on Path 1 (ingestion server → ClickHouse)
+TEST_WAREHOUSE=external-postgres npm run test:integration   # the same checks on Path 2 (Kafka → warehouse delivery → your Postgres)
 ```
 
 The integration test copies the repo into a temporary folder and runs the whole kit under its own Docker Compose project, so it never touches your stack's data. Stop your stack first (`docker compose stop`), because it needs port 8000. The test's app runs on port 3100, so your own `npm run dev` can keep running. Works on Linux and macOS.

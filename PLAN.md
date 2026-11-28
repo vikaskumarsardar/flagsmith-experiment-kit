@@ -101,6 +101,18 @@ How it works, from Flagsmith's code at v2.295.2 (see FACTS.md):
 - **Gate:** wiped instance + `--profile clickhouse` → bootstrap → setup → traffic → doctor all ✔, events counted in ClickHouse (`SELECT count() FROM flagsmith_exp.events`), and the default (no profile) path still passes 36/36
 - **If stuck at the 45-min checkpoint or the 2h timebox:** stop, keep the README docs, and leave `main` untouched
 
+## P2 — Production path 2: ingestion → Kafka → warehouse delivery → your own Postgres (branch `feature/production-kafka`, timebox ~2.5h)
+Verified before coding (Flagsmith v2.295.2 source, docs, and repos; see FACTS.md):
+- The `is_disallowed_host` guard applies only on SaaS.
+- Customer Postgres connection: `{host, port, database, schema, username, sslmode}` + `{password}`.
+- The table and user come from Flagsmith's own setup SQL.
+- Delivery reads the `experimentation_delivery_connections` view.
+- [x] Compose profile `kafka`: Kafka (KRaft, single node) + topic-creation job + ingestion server (`SINK=kafka`) + warehouse-delivery + a "customer" Postgres warehouse with the official setup SQL; least-privilege DB roles
+- [x] `bootstrap` with `EXPERIMENT_WAREHOUSE=external-postgres`: create or reuse the Postgres connection from `WAREHOUSE_DB_*` settings and test it (connected = table + permissions verified)
+- [x] Integration test `TEST_WAREHOUSE=external-postgres` + checks that the customer warehouse holds every exposure and the Postgres fallback holds none
+- **Gate:** fresh instance + `--profile kafka` → bootstrap → setup → traffic → doctor all ✔, and events counted in the customer Postgres. Local 36/36 and ClickHouse 38/38 still pass.
+- **If stuck at a 45-min checkpoint** (e.g. events not reaching the warehouse): stop, keep docs, leave P1 untouched
+
 ## Parking lot (only if everything above is done)
 - Track 04: package setup + doctor as a Flagsmith Agent Skill
 - `npx create-flagsmith-experiment` scaffolder
@@ -121,3 +133,4 @@ How it works, from Flagsmith's code at v2.295.2 (see FACTS.md):
 | 2026-11-27 | S7 ✅ | Fresh `git clone` into a temp dir, README followed exactly: cp .env.example → compose up → npm install (10 s) → bootstrap → setup (y) → npm run dev → traffic → doctor all ✔, no errors in the dev log. README written during S6 (combined commit). Review fixes: traffic reads .env, default 3000 visitors, Node 20.9+, Tailwind deps moved to dependencies. **Push to GitHub waits for the user** (outward-facing) |
 | 2026-11-27 | Polish ✅ | User asked for a full review, then polish. Added `npm test` (10 unit tests for stats) + `npm run test:integration` (34 end-to-end checks in an isolated temp copy, Linux + macOS). Removed the S2 spike + unused code. Found and fixed: the app never declared `@flagsmith/nodejs` (it worked only through npm hoisting). Split doctor into one function per check; shared term colours; one `controlAssignment()`. Event-name lookalike matching now keeps digits (intended). Integration 34/34 on the polished code |
 | 2026-11-28 | P1 ✅ | Path 1 built in about 1.5h (inside the 2h timebox). Found in Flagsmith v2.295.2 source: the `flagsmith` warehouse = ClickHouse at `EXPERIMENTATION_CLICKHOUSE_URL`, connected after ≥1 event. Manual gate: 2,000 exposures + 246 clicks in ClickHouse, 0 in the Postgres fallback, doctor ✔. Repeatable: `TEST_WAREHOUSE=clickhouse npm run test:integration` 38/38, local 36/36. Review fixes: no deletions, errored ClickHouse warehouse recoverable, keys saved immediately, up-front setting checks |
+| 2026-11-28 | P2 ✅ | Path 2 built in about 1.5h. Verified first: the SaaS-only host guard, the Postgres connection fields, Flagsmith's own setup SQL, the delivery view. Manual gate: 2,000 exposures + 256 clicks in your Postgres via Kafka + warehouse delivery, 0 in the fallback, doctor ✔. Found and fixed a role-job race ("tuple concurrently updated"). Review fixes: re-running bootstrap repairs a wrong WAREHOUSE_DB_* (host excepted: a Flagsmith rule), correct profile hints, the check event is sent only once. Integration: local 36/36, ClickHouse 38/38, external Postgres 40/40 |
