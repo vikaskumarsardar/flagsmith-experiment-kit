@@ -21,7 +21,7 @@ Clone it, run a few commands, and you have:
 
 ## Quickstart
 
-Requirements: Docker (with Compose v2), Node 20.9+.
+Requirements: Docker with Compose **2.20+** (`docker compose version`), Node 20.9+.
 
 ```bash
 git clone https://github.com/vikaskumarsardar/flagsmith-experiment-kit.git && cd flagsmith-experiment-kit
@@ -179,7 +179,7 @@ Flagsmith publishes the production pieces as open-source services (BSD-3) with r
 
 Two ways to wire them:
 1. **ClickHouse, no Kafka (built into this kit):** SDK → ingestion server (`SINK=clickhouse`) → ClickHouse. See [Path 1 below](#path-1-ingestion-server--clickhouse-built-in).
-2. **Bring your own warehouse (built into this kit for Postgres):** SDK → ingestion server (`SINK=kafka`) → Kafka → warehouse delivery → your Postgres / ClickHouse / Databricks. See [Path 2 below](#path-2-kafka--warehouse-delivery--your-own-postgres-built-in).
+2. **Bring your own warehouse (built into this kit for Postgres and ClickHouse):** SDK → ingestion server (`SINK=kafka`) → Kafka → warehouse delivery → your Postgres / ClickHouse / Databricks. See [Path 2 below](#path-2-kafka--warehouse-delivery--your-own-postgres-built-in).
 
 ### Path 1: ingestion server + ClickHouse (built in)
 
@@ -253,7 +253,32 @@ docker compose exec warehouse-db psql -U postgres -d warehouse \
 
 Tested: `TEST_WAREHOUSE=external-postgres npm run test:integration` runs every integration check on this pipeline. It also verifies that your warehouse holds every exposure and that nothing reaches Flagsmith's own fallback table.
 
-*Pick one profile at a time: both pipelines publish the ingestion server on port 8080.*
+#### Path 2 with your own ClickHouse
+
+The same Kafka pipeline, delivering into a ClickHouse you own (a `clickhouse` warehouse connection). That's different from Path 1, where ClickHouse is Flagsmith's own event store. The stand-in `warehouse-clickhouse` uses the same `events` table as Path 1 plus Flagsmith's documented user and grants.
+
+```bash
+# .env (URL-safe passwords)
+INGESTION_DB_PASSWORD=<random>
+DELIVERY_DB_PASSWORD=<random>
+WAREHOUSE_CH_ADMIN_PASSWORD=<random>
+WAREHOUSE_CH_PASSWORD=<random>
+EXPERIMENT_WAREHOUSE=external-clickhouse
+FLAGSMITH_EVENTS_URL=http://localhost:8080/
+```
+```bash
+docker compose --profile kafka-clickhouse up -d
+npm run bootstrap        # connection verified, then one check event goes all the way into your ClickHouse
+npm run setup && npm run dev && npm run traffic && npm run doctor
+```
+
+**Using your real ClickHouse:** create the table and user from Flagsmith's [ClickHouse docs](https://docs.flagsmith.com/experimentation/connect-clickhouse), and **also grant `CREATE TEMPORARY TABLE ON *.*`**. Warehouse delivery inserts with ClickHouse's `input()` table function, which needs that privilege, and Flagsmith's documented grants don't include it. Without it every delivery fails with `ACCESS_DENIED (code 497)`. We found this while testing; see [`kafka/warehouse-clickhouse-init/02-flagsmith-user.sh`](kafka/warehouse-clickhouse-init/02-flagsmith-user.sh). Then set `WAREHOUSE_CH_HOST`, `WAREHOUSE_CH_PORT` (the HTTP(S) port, usually `8443`), `WAREHOUSE_CH_DATABASE`, `WAREHOUSE_CH_USER`, `WAREHOUSE_CH_PASSWORD` and `WAREHOUSE_CH_SECURE=true`.
+
+Tested: `TEST_WAREHOUSE=external-clickhouse npm run test:integration`.
+
+**Other warehouses:** Flagsmith's warehouse delivery (0.5.0) also writes to **Databricks**, which works with this same pipeline if you connect it in the dashboard, but needs a Databricks account, so the kit doesn't test it. **Snowflake** appears in Flagsmith's API but has no delivery support or docs yet, so it can't receive events today.
+
+*Pick one profile at a time: all pipelines publish the ingestion server on port 8080.*
 
 **Why the events-URL workaround exists:** the SDKs are built for the ingestion server, whose endpoint is `/v1/events` with no trailing slash. Flagsmith's API has a separate fallback endpoint for the "Flagsmith database" mode at `/api/v1/events/`, with a slash. The kit's default `eventsApiUrl` bridges the two (see `shared/self-hosted.ts`). With a real ingestion server you don't need it, and `FLAGSMITH_EVENTS_URL` bypasses it.
 
@@ -279,6 +304,7 @@ npm test                    # unit tests for the statistics (SRM χ², sample si
 npm run test:integration    # end-to-end, about 8 min (waits once for Flagsmith's 5-minute results refresh)
 TEST_WAREHOUSE=clickhouse npm run test:integration          # the same checks on Path 1 (ingestion server → ClickHouse)
 TEST_WAREHOUSE=external-postgres npm run test:integration   # the same checks on Path 2 (Kafka → warehouse delivery → your Postgres)
+TEST_WAREHOUSE=external-clickhouse npm run test:integration # Path 2 into your own ClickHouse
 ```
 
 The integration test copies the repo into a temporary folder and runs the whole kit under its own Docker Compose project, so it never touches your stack's data. Stop your stack first (`docker compose stop`), because it needs port 8000. The test's app runs on port 3100, so your own `npm run dev` can keep running. Works on Linux and macOS.
